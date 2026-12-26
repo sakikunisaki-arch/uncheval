@@ -18,7 +18,7 @@ from uncheval.mcp_bridge import ToolInfo
 from uncheval.studio_tools import TOOLS as STUDIO
 from uncheval.tool_policy import COMPACT, KNOWN, as_offered, definition, simplify
 
-from . import test_changes
+from . import test_changes, test_placing
 from .fakes.tools import DEFINITIONS
 
 SOURCE = Path(os.environ.get("DAVINCI_RESOLVE_MCP_SRC") or Path(__file__).resolve().parents[2] / "davinci-resolve-mcp" / "src")
@@ -45,8 +45,7 @@ class SiblingTest(test_changes.ForecastTest):
         return ask(self.resolve, name, args)
 
 
-@next_to_this
-class SiblingChatTest(test_changes.ChatTest):
+class Through:
     """The same from the question in the chat to the card afterwards."""
 
     def studio(self, *args, **more):
@@ -57,6 +56,26 @@ class SiblingChatTest(test_changes.ChatTest):
 
     def through(self, tool):
         return lambda **given: ask(self.resolve, tool, given)
+
+
+@next_to_this
+class SiblingChatTest(Through, test_changes.ChatTest):
+    pass
+
+
+@next_to_this
+class SiblingPlaceTest(Through, test_placing.PlaceTest):
+    pass
+
+
+@next_to_this
+class SiblingRateTest(Through, test_placing.RateTest):
+    pass
+
+
+@next_to_this
+class SiblingMeanwhileTest(Through, test_placing.MeanwhileTest):
+    pass
 
 
 def takes(schema) -> dict[str, tuple]:

@@ -67,6 +67,13 @@ KNOWN: dict[str, tuple[str, str]] = {
 #: Never offered to a model, whatever the settings say.
 BLOCKED = {"run_script_unsafe"}
 
+#: These put a clip somewhere on the open timeline. They run only when the app itself has seen, right before,
+#: that the place is free and the frame rates go together (agent.py and changes.py).
+PLACING = frozenset({"edit_add_clips", "edit_move_clip"})
+
+#: Asked for in every mode. The last two put clips on a new timeline.
+ALWAYS_ASKED = PLACING | {"timeline_create", "studio_build_timeline"}
+
 #: Off unless the user turns them on, with the reason shown in the settings.
 OFF_BY_DEFAULT = {
     "timeline_create": "素材の設定を読まずに作るため、fps や走査方式が素材と違うものになりやすいため。代わりに「新しいタイムラインを作成」を使います。",
@@ -90,8 +97,13 @@ ADDED: dict[str, dict[str, Any]] = {
 }
 
 #: What a model reads in place of the server's description, where this app does something else. The server
-#: leaves linked clips behind and says so. Everything else a model has to know, it says itself since 0.2.0.
+#: overwrites when it moves a clip, leaves linked clips behind when it deletes one, and says so. Everything
+#: else a model has to know, it says itself since 0.2.0.
 OWN = {
+    "edit_move_clip": (
+        "クリップを別の位置やトラックへ動かす。リンクした音声や映像も一緒に動く。片方だけなら move_linked を false にする。"
+        "行き先が全部空いているときだけ動く。上書きはしない。"
+    ),
     "edit_delete_clips": (
         "タイムラインのクリップを消す。リンクした音声や映像も一緒に消える。残すときは with_linked を false にする。"
         "item_ids を省いて delete_all_gaps だけを指定すると、すき間だけを詰める。"
@@ -149,10 +161,10 @@ def risk_of(name: str, arguments: dict[str, Any] | None = None, info: ToolInfo |
     return DANGER
 
 
-def needs_approval(risk: str, mode: str) -> bool:
+def needs_approval(name: str, risk: str, mode: str) -> bool:
     if risk == READ:
         return False
-    if risk == DANGER:
+    if risk == DANGER or name in ALWAYS_ASKED:
         return True
     return mode == "always" or (mode != "auto" and risk == EDIT)
 

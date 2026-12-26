@@ -34,6 +34,11 @@ class Rate:
         return Fraction(self.nominal) * (_NTSC if self.ntsc else 1)
 
     @property
+    def is_whole(self) -> bool:
+        """Whether a second has a whole number of frames, as at 24 or 25 fps and not at 23.976 or 29.97."""
+        return self.exact.denominator == 1
+
+    @property
     def is_standard(self) -> bool:
         return self.odd is None and self.label in STANDARD_RATES
 

@@ -1,5 +1,6 @@
 """What the chat says beforehand has to be what happens. The stand-in behaves as measured with Resolve 21.1.2."""
 
+import math
 import random
 import re
 
@@ -17,12 +18,12 @@ from .test_agent import AgentCase
 
 
 class ForecastCase(AgentCase):
-    async def board(self) -> Board:
-        return Board(await self.api.timeline_items(await self.api.project_id(), None, links=True))
+    async def board(self, *about) -> Board:
+        return Board(await self.api.timeline_items(await self.api.project_id(), None, links=True, about=about))
 
     async def foresee(self, name, **args):
         material = await self.api.find_clips(await self.api.project_id(), args["clips"]) if "clips" in args else []
-        return foresee(name, args, await self.board(), material)
+        return foresee(name, args, await self.board(*[args["item_id"]] if name == "edit_move_clip" else []), material)
 
     def act(self, name, args):
         return self.connection.handlers[name][1](**args)
@@ -35,11 +36,11 @@ class ForecastCase(AgentCase):
 
 class ForecastTest(ForecastCase):
     async def test_every_loss_is_announced(self):
-        """Random changes on random timelines: whatever loses something without being named was announced."""
+        """Random changes on random timelines: whatever loses something without being named was announced, and no move does."""
         dice = random.Random(7)
-        seen = {"hit": 0, "refused": 0, "free": 0, "locked": 0}
-        for round_ in range(60):
-            self.studio()
+        seen = {"hit": 0, "refused": 0, "free": 0, "locked": 0, "moved": 0, "in the way": 0, "rate": 0}
+        for round_ in range(75):
+            self.studio(fps="29.97" if round_ % 6 else "24")  # its clips run at 29.97
             if round_ % 2:
                 broadcast_timeline(self.resolve)
             timeline = self.resolve.open.current
@@ -53,6 +54,16 @@ class ForecastTest(ForecastCase):
                 name, args = self.any_change(dice, board)
                 told = await self.foresee(name, **args)
                 before = {key: row["end"] - row["start"] for key, (_, row) in board.clips.items()}
+                if "をまたぐ" in told.refusal or name == "edit_move_clip" and "まだありません" in told.refusal:
+                    seen["rate" if "をまたぐ" in told.refusal else "refused"] += 1
+                    continue  # Resolve would do these, one way or the other
+                if name == "edit_move_clip" and "あるため、移動できません" in told.refusal:
+                    seen["in the way"] += 1
+                    to = {} if (at := board.position(args, "start_frame")) is None else {"start_frame": at}
+                    self.assertTrue(self.act(name, {**{k: v for k, v in args.items() if k in ("item_id", "track_index", "move_linked")}, **to})["ok"])
+                    after = {key: row["end"] - row["start"] for key, (_, row) in (await self.board()).clips.items()}
+                    self.assertTrue([key for key, length in before.items() if after.get(key, 0) < length], (args, told.refusal, "nothing would have been lost"))
+                    break
                 if told.refusal:
                     seen["locked" if "ロックされている" in told.refusal else "refused"] += 1
                     # With these, what Resolve does is not what anybody means.
@@ -68,7 +79,8 @@ class ForecastTest(ForecastCase):
                 after = {key: row["end"] - row["start"] for key, (_, row) in now.clips.items()}
                 named = {*(args.get("item_ids") or []), args.get("item_id"), *told.along}
                 lost = {key for key, length in before.items() if key not in named and after.get(key, 0) < length}
-                seen["hit" if lost else "free"] += 1
+                seen["hit" if lost else "moved" if name == "edit_move_clip" else "free"] += 1
+                self.assertFalse(lost and name in ("edit_move_clip", "edit_add_clips"), (name, args))
                 self.assertEqual(lost, set(told.hit), (name, args))
                 self.assertEqual({key: (row["start"], row["end"]) for key, (_, row) in now.clips.items() if key in told.ends}, told.ends, (name, args, told.send))
                 self.assertEqual(bool(told.hit), any(word in "".join(told.warnings) for word in ("上書き", "切り取られます", "一緒に消え")), told.warnings)
@@ -154,13 +166,15 @@ class ForecastTest(ForecastCase):
 
     async def test_moving_a_split_edit_to_the_start(self):
         """The sound begins 24 frames earlier. There has to be room for it, or nothing is moved at all."""
-        self.studio()
+        self.studio(fps="29.97")
+        self.clear(0)
+        self.act("edit_add_clips", {"clips": ["縦動画_30p.mp4"], "record_frame": self.resolve.open.current.first + 9000, "source_start_frame": 0, "source_end_frame": 24, "media_type": "video"})
         board = await self.board()
-        shot = board.tracks["video1"][1]
+        shot = board.tracks["video1"][0]
         sound = next(key for key in shot["linked"])
         self.assertTrue(self.act("edit_trim_clip", {"item_id": sound, "trim_start_frames": -24, "update_linked": False})["ok"])
         told = await self.foresee("edit_move_clip", item_id=shot["id"], start_frame=board.start + 23)
-        self.assertRegex(told.refusal, "^先に始まるリンクしたクリップ（A1「.*01:00:01:00 から後ろを指定するか")
+        self.assertRegex(told.refusal, "^先に始まるリンクしたクリップ（A1「.*01:00:00:24 から後ろを指定するか")
         self.assertFalse(self.act("edit_move_clip", {"item_id": shot["id"], "start_frame": board.start + 23})["ok"])
         for args in ({"start_frame": board.start + 24}, {"start_frame": board.start, "move_linked": False}):
             self.assertEqual((await self.foresee("edit_move_clip", item_id=shot["id"], **args)).refusal, "")
@@ -294,7 +308,8 @@ class ForecastTest(ForecastCase):
         end = frames_to_tc(timeline.GetEndFrame() // 2, Format.from_dict((await self.board()).format.to_dict()).rate, True)
         told = await self.foresee("edit_add_clips", clips=[PROGRAMME], position_tc=end.replace(";", ":"), source_start_tc="01:00:00;00", source_end_tc="01:00:02;00")
         self.assertEqual(told.refusal, "")
-        self.assertEqual(told.send, {"clips": [PROGRAMME], "track_index": 1, "record_frame": timeline.GetEndFrame(), "source_start_frame": 450, "source_end_frame": 510})
+        sent = {"clips": [self.source(PROGRAMME).uid], "track_index": 1, "record_frame": timeline.GetEndFrame(), "source_start_frame": 450, "source_end_frame": 510, "media_type": "all"}
+        self.assertEqual(told.send, sent, "the id of what was looked at, and nothing left to the defaults of the server")
         self.assertEqual(told.rows["range"][1], '01:00:00;00 – 01:00:02;00（2"00）')
         self.assertTrue(self.act("edit_add_clips", told.send)["ok"])
         for wrong, reason in (
@@ -308,12 +323,13 @@ class ForecastTest(ForecastCase):
     async def test_material_that_does_not_fit_the_rate_is_refused(self):
         """Resolve placed other pictures than asked for, and froze with one of these timelines."""
         self.studio(fps="24")
-        for name, refused in ((PROGRAMME, True), (INTERVIEW, True), ("ドローン_5994p.mov", True), ("シネマ_24p.mov", False), ("街歩き_25i.mxf", False), ("縦動画_30p.mp4", False)):
-            told = await self.foresee("edit_add_clips", clips=[name])
-            self.assertEqual("応答しなくなったり" in told.refusal, refused, name)
-        broadcast_timeline(self.resolve)
-        self.assertEqual((await self.foresee("edit_add_clips", clips=["街歩き_25i.mxf", PROGRAMME])).refusal, "", "25 fps goes everywhere")
-        self.assertIn("24・25・30", (await self.foresee("edit_add_clips", clips=["シネマ_24p.mov"])).refusal)
+        whole, others = ["シネマ_24p.mov", "街歩き_25i.mxf", "縦動画_30p.mp4", "映像のみ_50p.mov"], [PROGRAMME, INTERVIEW, "ドローン_5994p.mov", "HDV_2997p.mov"]
+        for fits, not_these in ((whole, others), (others, whole)):
+            for name in (*fits, *not_these):
+                self.assertEqual("応答しなくなったり" in (await self.foresee("edit_add_clips", clips=[name])).refusal, name in not_these, name)
+            self.assertIn(f"「{not_these[0]}」", (await self.foresee("edit_add_clips", clips=[fits[0], not_these[0]])).refusal, "one is enough")
+            broadcast_timeline(self.resolve)
+        self.assertIn("整数の fps（24・25・30・48・50・60）", (await self.foresee("edit_add_clips", clips=["シネマ_24p.mov"])).refusal)
 
     async def test_what_placing_cannot_do(self):
         self.studio()
@@ -390,11 +406,10 @@ class ForecastTest(ForecastCase):
             self.assertIn("置けません", told.refusal)
         self.clear(1)
         gap = {"record_frame": timeline.first + 120}
-        told = await self.foresee("edit_add_clips", clips=["テロップ.png"], **gap)
-        self.assertEqual(told.warnings, ['次のクリップまでのすき間は 2"00 です。素材がそれより長いと、そこで切れます。'])
-        told = await self.foresee("edit_add_clips", clips=["テロップ.png"], **gap, source_start_frame=0, source_end_frame=48)
-        self.assertIn("範囲の指定は効きません", "".join(told.warnings))
-        self.assertIn("1本ずつ", (await self.foresee("edit_add_clips", clips=["テロップ.png", "テロップ.png"], **gap)).refusal)
+        for clips in (["テロップ.png"], ["テロップ.png", "テロップ.png"]):
+            self.assertIn('次のクリップまで 2"00）には置けません', (await self.foresee("edit_add_clips", clips=clips, **gap)).refusal, "nobody knows how long it gets")
+        told = await self.foresee("edit_add_clips", clips=["テロップ.png"], source_start_frame=0, source_end_frame=48)
+        self.assertEqual((told.refusal, "範囲の指定は効きません" in "".join(told.warnings)), ("", True))
         told = await self.foresee("edit_add_clips", clips=["曲.wav"], **gap)
         self.assertIn('空いているのは 01:00:04;00 まで（2"00）', told.refusal, "ten seconds do not fit into two")
         told = await self.foresee("edit_add_clips", clips=["曲.wav"], **gap, source_start_tc="00:00:03:00", source_end_tc="00:00:05:00")
@@ -405,7 +420,10 @@ class ForecastTest(ForecastCase):
         self.assertIn("映像がありません", (await self.foresee("edit_add_clips", clips=["曲.wav"], media_type="video")).refusal)
 
     async def test_the_length_of_a_sound_file(self):
-        """Resolve writes it in the rate of the open timeline, and gives the rate of the project as that of the file."""
+        """Resolve writes it in the rate of the open timeline, and gives the rate of the project as that of the file.
+
+        It leaves out what is less than a count. Here that needs room too, and of a whole file nobody knows how much it is.
+        """
         for setting_up in (broadcast_timeline, lambda resolve: resolve.open.current):
             for seconds in ("10", "10.02", "3.21", "7.9", "61.7"):
                 self.studio()
@@ -417,7 +435,8 @@ class ForecastTest(ForecastCase):
                     length = placed.end - at
                     timeline.DeleteClips([placed])
                     self.assertEqual(length, int((1.5 if args else float(seconds)) * float(timeline.rate.exact)))
-                    for room, fits in ((length, True), (length - 1, False)):
+                    needed = math.ceil(1.5 * timeline.rate.exact) if args else length + 1
+                    for room, fits in ((needed, True), (needed - 1, False)):
                         wall = append([{"mediaPoolItem": sound, "startFrame": 0, "endFrame": 24, "recordFrame": at + room}])[0]
                         told = await self.foresee("edit_add_clips", clips=["曲.wav"], record_frame=at, **args)
                         self.assertEqual((told.warnings, "置けません" in told.refusal), ([], not fits), (seconds, args, room, told.refusal))
@@ -426,12 +445,12 @@ class ForecastTest(ForecastCase):
     async def test_all_of_a_sound_file_as_a_range(self):
         """A range has whole frames in the rate of the project, so it can end a little earlier than the file."""
         whole = {"source_start_frame": 0, "source_end_frame": 240}
-        for args, points, length in (({}, None, 600), (whole, None, 599), ({}, (0, 239), 599)):
+        for args, points, length, needed in (({}, None, 600, 601), (whole, None, 599, 600), ({}, (0, 239), 599, 600)):
             self.studio()
             timeline = broadcast_timeline(self.resolve)
             self.resolve.open.pool.root.clips += [Sound(self.resolve.open, "曲.wav", "10.02")]
             sound, at = self.source("曲.wav"), timeline.GetEndFrame()
-            for room, fits in ((length - 1, False), (length, True)):
+            for room, fits in ((needed - 1, False), (needed, True)):
                 wall = self.resolve.open.pool.AppendToTimeline([{"mediaPoolItem": sound, "startFrame": 0, "endFrame": 24, "recordFrame": at + room}])[0]
                 if points:
                     sound.SetMarkInOut(*points)
@@ -451,9 +470,11 @@ class ForecastTest(ForecastCase):
         )  # fmt: skip
         for fps, drop, interlaced, shown, *counts in measured:
             fmt = format_of_timeline({**size, "timelineFrameRate": fps, "timelineDropFrameTimecode": drop, "timelineInterlaceProcessing": interlaced}).to_dict()
-            clip = ResolveClip.from_raw({"id": "s", "name": "s.wav", "fps": "24.0", "frames": "", "start_tc": "00:00:00:00", "duration": shown, "duration_fps": fps, "audio_channels": "2"})
-            for length, part in zip(counts, ({}, {"source_start_frame": 24, "source_end_frame": 72}), strict=True):
-                for room, fits in ((length, True), (length - 1, False)):
+            clip = ResolveClip.from_raw({"id": "s", "name": "s.wav", "fps": "24.0", "frames": "", "start_tc": "00:00:00:00", "duration": shown, "duration_fps": fps, "audio_channels": "2", "audio_mapping": {"track_mapping": {"1": {"type": "stereo"}}}})
+            even = fps in ("24.0", "50.0")
+            for length, needed, part in zip(counts, (counts[0] + 1, counts[1] + (not even)), ({}, {"source_start_frame": 24, "source_end_frame": 72}), strict=True):
+                self.assertGreaterEqual(needed, length)
+                for room, fits in ((needed, True), (needed - 1, False)):  # what is left of a count needs room as well
                     wall = {"id": "w", "name": "w", "type": "audio", "start": 90000 + room, "end": 99000}
                     board = Board({"items": {"audio1": {"rows": [wall]}}, "format": fmt, "start": 90000, "end": 99000})
                     told = foresee("edit_add_clips", {"clips": ["s"], "record_frame": 90000, **part}, board, [clip])
@@ -737,16 +758,17 @@ class ForecastTest(ForecastCase):
             self.assertFalse(self.act("timeline_manage_track", told.send)["ok"])
 
     async def test_clips_that_are_not_in_the_picture(self):
-        """Subtitles are not read. The server knows them, so nothing is refused. Material has to be known."""
+        """The server says so itself. But nothing is moved that nobody has seen, and material has to be known."""
         self.studio()
-        for name, args in (("edit_move_clip", {"item_id": "x", "position_sec": 1}), ("edit_trim_clip", {"item_id": "x", "trim_end_sec": 1}), ("edit_delete_clips", {"item_ids": ["x", self.item().uid]})):
+        for name, args in (("edit_trim_clip", {"item_id": "x", "trim_end_sec": 1}), ("edit_delete_clips", {"item_ids": ["x", self.item().uid]})):
             self.assertEqual((await self.foresee(name, **args)).refusal, "", name)
+        self.assertIn("見つかりません", (await self.foresee("edit_move_clip", item_id="x", position_sec=1)).refusal)
         self.assertIn("「無い.mov」 が見つからない", (await self.foresee("edit_add_clips", clips=[PROGRAMME, "無い.mov"])).refusal)
 
 
 class ChatTest(ForecastCase):
-    def full(self, *replies, mode="always"):
-        self.studio()
+    def full(self, *replies, mode="always", **more):
+        self.studio(**more)
         self.config = AppConfig(llm_base_url="http://127.0.0.1:1/v1", approval_mode=mode, tool_profile="full", enabled_tools=["timeline_create"])
         self.fake.replies = [*replies]
 
@@ -762,21 +784,21 @@ class ChatTest(ForecastCase):
         return shown, self.entries("tool")[-1]
 
     async def test_overwriting_is_asked_for_in_every_mode(self):
+        """Only a longer clip can do that. Nothing is placed or moved onto another one (test_placing.py)."""
         self.full(mode="auto")
-        moved, under = self.item(2), {x.uid for track in (self.item, self.sound) for x in (track(0), track(1))}
-        self.fake.replies = [self.call("edit_move_clip", item_id=moved.uid, position_sec=3), "動かしました。"]
+        longer, under = self.item(1), {x.uid for x in (self.item(0), self.sound(0))}
+        self.fake.replies = [self.call("edit_trim_clip", item_id=longer.uid, trim_start_sec=-3), "のばしました。"]
         card, after = await self.answer()
         self.assertEqual((card["risk"], set(card["hits"])), ("danger", under))
         self.assertIn("上書きされて消えます", card["warnings"][0])
         self.assertIn("V1「島の灯台_PGM.mxf」 01:00:00:00", next(row["value"] for row in card["rows"] if row["label"] == "上書きされるクリップ"))
-        self.assertEqual(next(row["value"] for row in card["rows"] if row["label"] == "移動先")[:11], "01:00:03:00")
         self.assertEqual(after["state"], "done")
         self.assertTrue(any(line.startswith("短くなった") for line in after["changes"]), after["changes"])
 
-    async def test_moving_to_a_free_place_runs_without_asking_in_auto_mode(self):
+    async def test_a_trim_that_costs_nothing_runs_without_asking_in_auto_mode(self):
         self.full(mode="auto")
-        self.fake.replies = [self.call("edit_move_clip", item_id=self.item().uid, position_sec=900), "動かしました。"]
-        await self.say("動かして")
+        self.fake.replies = [self.call("edit_trim_clip", item_id=self.item().uid, trim_end_sec=3), "削りました。"]
+        await self.say("削って")
         self.assertEqual((self.entries("tool")[0]["state"], self.entries("tool")[0]["risk"]), ("done", "edit"))
 
     async def test_deleting_takes_the_sound_along(self):
@@ -886,22 +908,22 @@ class ChatTest(ForecastCase):
 
     async def test_a_timeline_that_changed_while_the_card_was_open(self):
         """What was allowed is what the card said, not whatever it would mean now."""
-        self.full(self.call("edit_move_clip", item_id="", position_sec=900), "確認します。")
-        self.fake.replies[0] = self.call("edit_move_clip", item_id=self.item(2).uid, position_sec=900)
-        self.agent.send("動かして")
+        self.full()
+        self.fake.replies = [self.call("edit_trim_clip", item_id=self.item(2).uid, trim_end_sec=-1), "確認します。"]
+        self.agent.send("のばして")
         card = await self.until_waiting()
-        shot = self.item(0).clip
-        self.resolve.open.pool.AppendToTimeline([{"mediaPoolItem": shot, "startFrame": 0, "endFrame": 90, "recordFrame": self.resolve.open.current.first + 900 * 24 + 5}])
+        self.assertEqual(card["hits"], [])
+        self.resolve.open.pool.AppendToTimeline([{"mediaPoolItem": self.source("シネマ_24p.mov"), "startFrame": 0, "endFrame": 90, "recordFrame": self.item(2).end + 5}])
         self.agent.approve(card["id"], True)
         await self.agent._task
         self.assertEqual((card["state"], self.ran()), ("skipped", []))
         self.assertIn("確認した後にタイムラインが変わった", card["summary"])
 
     async def test_a_timeline_that_cannot_be_read(self):
-        """Nobody can say what the change does to the other clips, so it is asked for in every mode."""
-        for where, runs in (({"position_sec": 900}, True), ({"position_tc": "01:15:00:00"}, False)):
+        """Nobody can say what a change does to the other clips, so it is asked for in every mode."""
+        for name, more, runs in (("edit_trim_clip", {"trim_end_sec": 1}, True), ("edit_markers", {"action": "add", "position_tc": "01:15:00:00"}, False)):
             self.full(mode="auto")
-            self.fake.replies = [self.call("edit_move_clip", item_id=self.item().uid, **where), "動かしました。"]
+            self.fake.replies = [self.call(name, **({"item_id": self.item().uid} if runs else {}), **more), "変えました。"]
             read = self.api.timeline_items
 
             async def a_part(*args, read=read, **more):
@@ -913,14 +935,14 @@ class ChatTest(ForecastCase):
                 self.assertIn("読み取れないため", " ".join(card["warnings"]))
                 self.assertEqual((after["state"], after["changes"]), ("done", None))
             else:
-                await self.say("動かして")
+                await self.say("印を付けて")
                 self.assertIn("タイムコードでは位置を指定できません", self.entries("tool")[0]["summary"])
                 self.assertEqual(self.ran(), [])
 
     async def test_the_buttons_go_as_soon_as_one_is_pressed(self):
         """Between the click and the change the timeline is read once more, which takes a moment with a long one."""
-        self.full(self.call("edit_move_clip", item_id="", position_sec=900), "動かしました。")
-        self.fake.replies[0] = self.call("edit_move_clip", item_id=self.item().uid, position_sec=900)
+        self.full(fps="29.97")
+        self.fake.replies = [self.call("edit_move_clip", item_id=self.item().uid, position_sec=900), "動かしました。"]
         self.agent.send("動かして")
         card, seen, checking = await self.until_waiting(), [], self.agent._moved
 
@@ -934,25 +956,25 @@ class ChatTest(ForecastCase):
         self.assertEqual((seen, card["state"]), (["preparing"], "done"))
 
     async def test_an_error_of_the_server_in_plain_words(self):
-        self.full(self.call("edit_move_clip", item_id="", position_sec=900), "できませんでした。", mode="auto")
-        self.fake.replies[0] = self.call("edit_move_clip", item_id=self.item().uid, position_sec=900)
-        self.connection.handlers["edit_move_clip"] = (self.connection.handlers["edit_move_clip"][0], lambda **_: {"ok": False, "error": "type NoneType doesn't define __round__ method"})
-        await self.say("動かして")
+        self.full(mode="auto")
+        self.fake.replies = [self.call("edit_trim_clip", item_id=self.item().uid, trim_end_sec=1), "できませんでした。"]
+        self.connection.handlers["edit_trim_clip"] = (self.connection.handlers["edit_trim_clip"][0], lambda **_: {"ok": False, "error": "type NoneType doesn't define __round__ method"})
+        await self.say("削って")
         entry = self.entries("tool")[0]
         self.assertEqual((entry["state"], "受け付けませんでした" in entry["summary"], "NoneType" in f"{entry}{self.agent.messages}"), ("failed", True, False))
 
     async def test_what_an_error_of_the_server_means(self):
         """Its words are English and for the model. The card says what they mean and what has changed, and keeps them one click away."""
         self.full(mode="auto")
-        move, words = self.connection.handlers["edit_move_clip"], "Locked: video 1. Nothing was changed."
+        trim, words = self.connection.handlers["edit_trim_clip"], "Locked: video 1. Nothing was changed."
         refused, failed = {"ok": False, "error": words, "error_type": "ValueError"}, {"ok": False, "error": words}
         still = "タイムラインは変わっていません。"
         cases = [
-            ("edit_move_clip", lambda **_: refused, "この指定では実行できないため、サーバーが断りました。" + still),
-            ("edit_move_clip", lambda **_: {**refused, "error_type": "ResolveNotFoundError"}, "指定された対象が、Resolve に見つかりません。" + still),
-            ("edit_move_clip", lambda **_: failed, "Resolve がこの操作を受け付けませんでした。" + still),
-            ("edit_move_clip", lambda **_: {**failed, "error_type": "KeyError"}, "サーバーでエラーが起きました。" + still),
-            ("edit_move_clip", lambda **a: {**move[1](**a), **failed}, "実行しましたが、頼んだとおりになりませんでした。変わったのは、次の所です。"),
+            ("edit_trim_clip", lambda **_: refused, "この指定では実行できないため、サーバーが断りました。" + still),
+            ("edit_trim_clip", lambda **_: {**refused, "error_type": "ResolveNotFoundError"}, "指定された対象が、Resolve に見つかりません。" + still),
+            ("edit_trim_clip", lambda **_: failed, "Resolve がこの操作を受け付けませんでした。" + still),
+            ("edit_trim_clip", lambda **_: {**failed, "error_type": "KeyError"}, "サーバーでエラーが起きました。" + still),
+            ("edit_trim_clip", lambda **a: {**trim[1](**a), **failed}, "実行しましたが、頼んだとおりになりませんでした。変わったのは、次の所です。"),
             ("mediapool_create_bin", lambda **_: refused, "この指定では実行できないため、サーバーが断りました。"),
             ("mediapool_create_bin", lambda **_: failed, "Resolve が受け付けなかったか、頼んだとおりになりませんでした。どうなったかは、Resolve の画面で確かめてください。"),
             ("mediapool_create_bin", lambda **_: {"error": words}, "サーバーでエラーが起きました。どうなったかは、Resolve の画面で確かめてください。"),
@@ -960,7 +982,7 @@ class ChatTest(ForecastCase):
             ("mediapool_list_clips", lambda **_: {**refused, "error_type": "ResolveNotFoundError"}, "指定された対象が、Resolve に見つかりません。"),
             ("mediapool_list_clips", lambda **_: failed, "読み取れませんでした。"),
         ]
-        given = {"edit_move_clip": {"item_id": self.item().uid, "position_sec": 900}, "mediapool_create_bin": {"name": "選び"}, "mediapool_list_clips": {}}
+        given = {"edit_trim_clip": {"item_id": self.item().uid, "trim_end_sec": 1}, "mediapool_create_bin": {"name": "選び"}, "mediapool_list_clips": {}}
         for name, answer, meaning in cases:
             await self.agent.reset()
             self.connection.handlers[name] = (self.connection.handlers[name][0], answer)
@@ -970,9 +992,9 @@ class ChatTest(ForecastCase):
             self.assertEqual((card["state"], card["summary"], card["told"]), ("failed", meaning, words))
             self.assertEqual(bool(card["changes"]), "次の所" in meaning)
             self.assertIn(words, next(m["content"] for m in self.agent.messages if m["role"] == "tool"), "the model needs the reason")
-        self.connection.handlers["edit_move_clip"] = (move[0], lambda **_: {"ok": False})
+        self.connection.handlers["edit_trim_clip"] = (trim[0], lambda **_: {"ok": False})
         await self.agent.reset()
-        self.fake.replies = [self.call("edit_move_clip", **given["edit_move_clip"]), "できませんでした。"]
+        self.fake.replies = [self.call("edit_trim_clip", **given["edit_trim_clip"]), "できませんでした。"]
         await self.say("お願いします")
         self.assertEqual((self.entries("tool")[0]["told"], still in self.entries("tool")[0]["summary"]), ("", True), "there are no words to show")
 

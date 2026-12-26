@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from .changes import FORESEEN, Board, Forecast, differences, foresee, in_frames, playhead, setback, unfit
@@ -25,8 +25,8 @@ from .studio_tools import TOOLS as STUDIO
 from .studio_tools import StudioTools
 from .timecode import Format, Rate
 from .tool_policy import (
-    BLOCKED, COMPACT, DANGER, OFF_BY_DEFAULT, READ, REST, RISK_LABELS, SETTLED, SHOWS, VIEW, NameBook, as_offered, compact, definition, explain, item_ids, label_of, needs_approval, outdated, read_arguments,
-    risk_of, summary_of, without_added,
+    BLOCKED, COMPACT, DANGER, OFF_BY_DEFAULT, PLACING, READ, REST, RISK_LABELS, SETTLED, SHOWS, VIEW, NameBook, as_offered, compact, definition, explain, item_ids, label_of, needs_approval, outdated,
+    read_arguments, risk_of, summary_of, without_added,
 )  # fmt: skip
 
 log = logging.getLogger(__name__)
@@ -36,6 +36,8 @@ SAME_CALL_LIMIT = 3
 #: Resolve redraws its window after every change. Removing a track 0.02 seconds after the clips on it
 #: made 21.1.2 quit with "Assertion failed: layerItem", so it gets a moment after each change.
 SETTLE = 0.3
+#: Placing and moving stop here. Every other change is only announced with a warning when the timeline cannot be read.
+UNSEEN = "タイムラインか素材を読み取れず、置く先が空いているかと、fps が合うかを確かめられないため、実行していません。Resolve に付属のサーバーとの接続と、Resolve に確認画面が開いたままになっていないかを見てください。"
 
 
 class ChatError(Exception):
@@ -133,11 +135,11 @@ class Agent:
         """All tools with their risk and whether they are offered to the model, for the settings."""
         cfg = self._config()
         rows = []
-        for source, tools, usable in (("app", STUDIO, self.api.available), ("mcp", self.primary.tools, self.primary.ready)):
+        for source, tools, ready in (("app", STUDIO, self.api.available), ("mcp", self.primary.tools, self.primary.ready)):
             for info in tools.values():
                 if info.name in BLOCKED:
                     continue
-                reason, on = "", True
+                reason, on, usable = "", True, ready
                 if info.name in cfg.disabled_tools:
                     on, reason = False, "設定でオフにしています。"
                 elif info.name in cfg.enabled_tools:
@@ -146,10 +148,12 @@ class Agent:
                     on, reason = False, OFF_BY_DEFAULT[info.name]
                 elif cfg.tool_profile == "compact" and info.name not in COMPACT:
                     on, reason = False, "よく使うツールだけを渡す設定のため、オフです。"
+                if on and info.name in PLACING and not self.api.available:
+                    usable, reason = False, "置く先が空いているかを確かめられないため、使えません。Resolve に付属のサーバーにつながると使えます。"
                 risk = risk_of(info.name, None, info)
                 rows.append(
                     {"name": info.name, "label": label_of(info.name), "risk": risk, "risk_label": RISK_LABELS[risk], "source": source, "on": on and usable, "enabled": on,
-                     "reason": reason, "description": summary_of(info)[0][:300], "asks": needs_approval(risk, cfg.approval_mode)}
+                     "reason": reason, "description": summary_of(info)[0][:300], "asks": needs_approval(info.name, risk, cfg.approval_mode)}
                 )  # fmt: skip
         return rows
 
@@ -392,10 +396,12 @@ class Agent:
             # Say what will happen around the clips as they are now, and let the window point at them.
             refusal = "" if where["key"][1] or name not in FORESEEN else "開いているタイムラインがありません。timeline_switch で開いてから、やり直してください。"
             if name in FORESEEN and not refusal:
-                ahead = await self._look_ahead(name, arguments)
+                ahead, _ = await self._look_ahead(name, arguments, where)
+                if ahead is None and name in PLACING:
+                    refusal = UNSEEN
                 unsure = "" if ahead else "タイムラインを読み取れないため、ほかのクリップにどう影響するかを確かめられません。Resolve の画面で確かめてから許可してください。"
-            elif name == "timeline_create":
-                refusal = await self._unfit_for_new(arguments)
+            elif name == "timeline_create" and arguments.get("clips"):
+                refusal, sent["clips"] = await self._for_new(arguments)
             known = await self._known(arguments["clips"]) if name.startswith("mediapool_") and arguments.get("clips") else []
             about = explain(name, arguments, self.book)
             if name == "mediapool_delete_clips":
@@ -409,6 +415,9 @@ class Agent:
                 self._update(entry, state="failed", summary=refusal)
                 return failed(refusal), "前の操作を実行できなかった"
         elif changes and name not in STUDIO:
+            if name in PLACING or (name == "timeline_create" and arguments.get("clips")):
+                self._update(entry, state="failed", summary=UNSEEN)
+                return failed(UNSEEN), "前の操作を実行できなかった"
             unsure = "いま開いているタイムラインを、アプリからは確認できません。Resolve の画面で確かめてから許可してください。"
         if name == "edit_playhead" and (problem := await self._aim(entry, arguments, sent)):
             self._update(entry, state="failed", summary=problem)
@@ -420,7 +429,7 @@ class Agent:
                 return failed(text), "前の操作を実行できなかった"
             self._update(entry, warnings=[*entry["warnings"], unsure])
 
-        if needs_approval(risk, self._config().approval_mode) or unsure:
+        if needs_approval(name, risk, self._config().approval_mode) or unsure:
             future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
             self._approvals[entry["id"]] = future
             self._update(entry, state="waiting")
@@ -445,11 +454,22 @@ class Agent:
                 if where and (moved := await self._moved(where)):
                     self._update(entry, state="skipped", summary=moved)
                     return failed(moved), "対象のタイムラインが変わった"
-                before = await self._picture_of_timeline(links=ahead is not None) if changes else None
-                if ahead and not (before and before["format"] and ahead.again(Board(before)) == ahead):
-                    text = "確認した後にタイムラインが変わったため、実行していません。"
+                before, text = None, ""
+                if ahead:  # everything is read again, and has to come to what the card said
+                    now, before = await self._look_ahead(name, arguments, where)
+                    if now is None:
+                        text = "確認した後に、対象のタイムラインを読み取れなくなったため、実行していません。"
+                    elif now != ahead:
+                        text = f"確認した後にタイムラインが変わったため、実行していません。{now.refusal}"
+                elif where and name == "timeline_create" and arguments.get("clips"):
+                    text, clips = await self._for_new(arguments)
+                    if not text and clips != sent["clips"]:
+                        text = "確認した後に素材が変わったため、実行していません。"
+                elif changes:
+                    before = await self._picture_of_timeline()
+                if text:
                     self._update(entry, state="skipped", summary=text)
-                    return failed(f"{text}いまの状態を確かめてから、やり直してください。"), "タイムラインが変わった"
+                    return failed(f"{text}いまの状態を確かめてから、やり直してください。"), "確認した後に状態が変わった"
                 self._update(entry, state="running", summary="")
                 started = time.monotonic()
                 result = await self.primary.call(name, sent)
@@ -525,20 +545,23 @@ class Agent:
             return f"開いているタイムラインが「{where['name']}」から「{now['name']}」に変わったため、実行していません。"
         return ""
 
-    async def _look_ahead(self, name: str, arguments: dict[str, Any]) -> Forecast | None:
-        """What a change will do to the open timeline. None when that cannot be told."""
-        state = await self._picture_of_timeline(links=True)
-        if state is None or not state["format"]:
-            return None
-        board = Board(state)
-        self.book.names.update({key: board.place(key) for key in board.clips})
+    async def _look_ahead(self, name: str, arguments: dict[str, Any], where: dict[str, Any] | None) -> tuple[Forecast | None, dict[str, Any] | None]:
+        """What a change will do to the open timeline, and the timeline as it was read for that. No forecast when it cannot be told.
+
+        The timeline comes last, so that nothing else has to be read between a look at it and the change.
+        """
         material: list[Clip | None] = []
         if name == "edit_add_clips":
             try:
                 material = await self._material(arguments["clips"])
             except ScriptFailure:
-                return None
-        return foresee(name, arguments, board, material)
+                return None, None
+        state = await self._picture_of_timeline(links=True, about=item_ids(arguments) if name == "edit_move_clip" else ())
+        if state is None or not state["format"] or not where or state["id"] != where["key"][1]:
+            return None, state
+        board = Board(state)
+        self.book.names.update({key: board.place(key) for key in board.clips})
+        return foresee(name, arguments, board, material), state
 
     async def _material(self, refs: list[str]) -> list[Clip | None]:
         found = await self.api.find_clips((self.api.pulse or {})["project"]["id"], refs)
@@ -552,16 +575,18 @@ class Agent:
         except ScriptFailure:
             return []
 
-    async def _unfit_for_new(self, arguments: dict[str, Any]) -> str:
-        """Why the clips must not go on the new timeline: it runs at the given rate, or at the project's."""
+    async def _for_new(self, arguments: dict[str, Any]) -> tuple[str, list[str]]:
+        """Why these clips must not go on the new timeline, which runs at the given rate or at the project's. And their ids."""
         rate = arguments.get("fps") or (((self.api.pulse or {}).get("project") or {}).get("format") or {}).get("fps")
-        if not arguments.get("clips") or not rate:
-            return ""
         try:
             fmt = Format(Rate.parse(rate), 1920, 1080)
-            return next((text for clip in await self._material(arguments["clips"]) if clip and (text := unfit(clip, fmt))), "")
+            found = await self._material(arguments["clips"])
         except (ScriptFailure, ValueError) as exc:
-            return str(exc)
+            return f"素材とタイムラインの fps を確かめられないため、実行していません。{exc}", []
+        if lost := "、".join(f"「{ref}」" for ref, clip in zip(arguments["clips"], found, strict=True) if clip is None):
+            return f"素材 {lost} が見つからないか、同じ名前のものが複数あります。mediapool_list_clips で確かめて、clip_id で指定してください。何も実行していません。", []
+        clips = [clip for clip in found if clip]
+        return next((text for clip in clips if (text := unfit(clip, fmt))), ""), [clip.id for clip in clips]
 
     async def _open_format(self) -> Format | None:
         timeline = ((await self.api.refresh() if self.api.available else None) or {}).get("timeline") or {}
@@ -582,12 +607,12 @@ class Agent:
             self._update(entry, rows=[{"key": "to", "label": "位置", "value": shown}])
         return ""
 
-    async def _picture_of_timeline(self, *, links: bool = False) -> dict[str, Any] | None:
+    async def _picture_of_timeline(self, *, links: bool = False, about: Sequence[str] = ()) -> dict[str, Any] | None:
         if not self.api.available or not (self.api.pulse or {}).get("timeline"):
             return None
         try:
             project_id = self.api.pulse["project"]["id"]  # type: ignore[index]
-            items = await self.api.timeline_items(project_id, None, links=links)
+            items = await self.api.timeline_items(project_id, None, links=links, about=about)
             return None if items["truncated"] else items
         except ScriptFailure:
             return None

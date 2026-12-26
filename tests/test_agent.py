@@ -77,12 +77,12 @@ class TurnTest(AgentCase):
             ("edit_delete_clips", lambda v, a: {"item_ids": [v], "ripple": True}, "一緒に消えます"),
             ("edit_delete_clips", lambda v, a: {"item_ids": [v], "with_linked": False}, "残ります"),
             ("edit_delete_clips", lambda v, a: {"item_ids": [v, a]}, ""),
-            ("edit_move_clip", lambda v, a: {"item_id": v, "position_sec": 5}, "一緒に動きます"),
-            ("edit_move_clip", lambda v, a: {"item_id": v, "position_sec": 5, "move_linked": False}, ""),
+            ("edit_move_clip", lambda v, a: {"item_id": v, "position_sec": 500}, "一緒に動きます"),
+            ("edit_move_clip", lambda v, a: {"item_id": v, "position_sec": 500, "move_linked": False}, ""),
             ("edit_trim_clip", lambda v, a: {"item_id": v, "trim_end_sec": 1}, "同じ長さだけトリムされます"),
         ]
         for name, arguments, told in cases:
-            self.studio()
+            self.studio(fps="29.97")
             self.fake.replies = [{"text": "", "calls": [(name, arguments(self.item().uid, self.sound().uid))]}, "はい。"]
             self.agent.send("お願いします")
             card = await self.until_waiting()
@@ -116,10 +116,10 @@ class TurnTest(AgentCase):
         """The first version created nothing and then placed the clips on whatever was open."""
         self.studio()
         self.config = AppConfig(llm_base_url="http://127.0.0.1:1/v1", approval_mode="auto", tool_profile="full")
-        self.fake.replies = [{"text": "", "calls": [("edit_add_clips", {"clips": ["x"]}), ("edit_move_clip", {"item_id": self.item().uid, "position_sec": 0}), ("mediapool_list_clips", {})]}, "失敗しました。"]
+        self.fake.replies = [{"text": "", "calls": [("edit_add_clips", {"clips": ["x"]}), ("edit_trim_clip", {"item_id": self.item().uid, "trim_end_sec": 1}), ("mediapool_list_clips", {})]}, "失敗しました。"]
         await self.say("並べて")
         self.assertEqual([e["state"] for e in self.entries("tool")], ["failed", "skipped", "done"])
-        self.assertEqual(self.ran("edit_move_clip"), [])
+        self.assertEqual(self.ran("edit_trim_clip"), [])
 
     async def test_broken_arguments_do_not_run(self):
         self.studio()
@@ -184,14 +184,15 @@ class TargetTest(AgentCase):
         self.config = AppConfig(llm_base_url="http://127.0.0.1:1/v1", approval_mode="auto", tool_profile="full")
         self.fake.replies = [*replies]
 
-    def move(self):
-        return ("edit_move_clip", {"item_id": self.item().uid, "position_sec": 900})
+    def trim(self, by=10):
+        """A change that costs nothing else and is not asked for in this mode. For placing and moving there is test_placing.py."""
+        return ("edit_trim_clip", {"item_id": self.item().uid, "trim_end_frames": by})
 
     async def test_after_waiting_for_a_build_the_target_is_checked_again(self):
         self.auto()
-        self.fake.replies = [{"text": "", "calls": [self.move()]}, "確認します。"]
+        self.fake.replies = [{"text": "", "calls": [self.trim()]}, "確認します。"]
         await self.api.writing.acquire()  # a build in one of the guided screens
-        self.agent.send("動かして")
+        self.agent.send("削って")
         for _ in range(300):
             if any("待って" in e["summary"] for e in self.entries("tool")):
                 break
@@ -217,21 +218,21 @@ class TargetTest(AgentCase):
     async def test_an_unknown_target_is_said_and_asked_for_in_every_mode(self):
         self.auto()
         del self.connection.handlers["run_script"]
-        self.fake.replies = [{"text": "", "calls": [self.move()]}, "はい。"]
-        self.agent.send("動かして")
+        self.fake.replies = [{"text": "", "calls": [self.trim()]}, "はい。"]
+        self.agent.send("削って")
         card = await self.until_waiting()
         self.assertIn("確認できません", "".join(card["warnings"]))
         self.agent.approve(card["id"], True)
         await self.agent._task
-        self.assertEqual(self.ran(), ["edit_move_clip"])
+        self.assertEqual(self.ran(), ["edit_trim_clip"])
 
     async def test_nothing_changes_after_any_failure_in_the_same_answer(self):
         for first in (("timeline_switch", {"name": "ありません"}), ("no_such_tool", {}), ("timeline_get_overview", '{"include')):
             self.auto()
-            self.fake.replies = [{"text": "", "calls": [first, self.move()]}, "確認します。"]
-            await self.say("切り替えて動かして")
+            self.fake.replies = [{"text": "", "calls": [first, self.trim()]}, "確認します。"]
+            await self.say("切り替えて削って")
             self.assertEqual([e["state"] for e in self.entries("tool")], ["failed", "skipped"], first)
-            self.assertEqual(self.ran("edit_move_clip"), [], first)
+            self.assertEqual(self.ran("edit_trim_clip"), [], first)
 
     async def test_a_damaged_call_in_the_text_is_reported_and_not_guessed(self):
         self.auto('<tool_call>{"name": "edit_add_clips", "arguments": {"clips": ["x"], "position_sec": 12', "直します。")
@@ -245,16 +246,16 @@ class TargetTest(AgentCase):
         self.auto()
         steps = []
         for n in range(5):
-            steps += [LOOK, {"text": "", "calls": [("edit_move_clip", {"item_id": self.item().uid, "position_sec": 100 + n})]}]
+            steps += [LOOK, {"text": "", "calls": [self.trim(10 + n)]}]
         self.fake.replies = [*steps, LOOK, "できました。"]
-        await self.say("少しずつ動かして")
-        self.assertEqual((self.entries("notice"), len(self.ran("edit_move_clip"))), ([], 5))
+        await self.say("少しずつ削って")
+        self.assertEqual((self.entries("notice"), len(self.ran("edit_trim_clip"))), ([], 5))
 
     async def test_the_same_change_again_and_again_is_a_loop(self):
         self.auto()
-        self.fake.replies = [LOOK, {"text": "", "calls": [self.move()]}] * 6
-        await self.say("動かして")
-        self.assertEqual((self.entries("notice")[-1]["code"], len(self.ran("edit_move_clip"))), ("loop", 3))
+        self.fake.replies = [LOOK, {"text": "", "calls": [self.trim()]}] * 6
+        await self.say("削って")
+        self.assertEqual((self.entries("notice")[-1]["code"], len(self.ran("edit_trim_clip"))), ("loop", 3))
 
 
 class InterruptionTest(AgentCase):
@@ -287,19 +288,19 @@ class InterruptionTest(AgentCase):
     async def test_no_answer_from_resolve_is_called_uncertain(self):
         self.studio()
         self.config = AppConfig(llm_base_url="http://127.0.0.1:1/v1", approval_mode="auto")
-        info, _ = self.connection.handlers["edit_move_clip"]
-        self.connection.handlers["edit_move_clip"] = (info, lambda **_: ToolResult(False, error="90 秒待っても応答がありません。", uncertain=True))
-        self.fake.replies = [{"text": "", "calls": [("edit_move_clip", {"item_id": self.item().uid, "position_sec": 900})]}, "確認します。"]
-        await self.say("動かして")
+        info, _ = self.connection.handlers["edit_trim_clip"]
+        self.connection.handlers["edit_trim_clip"] = (info, lambda **_: ToolResult(False, error="90 秒待っても応答がありません。", uncertain=True))
+        self.fake.replies = [{"text": "", "calls": [("edit_trim_clip", {"item_id": self.item().uid, "trim_end_sec": 1})]}, "確認します。"]
+        await self.say("削って")
         self.assertEqual(self.entries("tool")[0]["state"], "uncertain")
 
     async def test_success_without_any_effect_is_noticed(self):
         self.studio()
         self.config = AppConfig(llm_base_url="http://127.0.0.1:1/v1", approval_mode="auto")
-        info, _ = self.connection.handlers["edit_move_clip"]
-        self.connection.handlers["edit_move_clip"] = (info, lambda **_: {"ok": True})
-        self.fake.replies = [{"text": "", "calls": [("edit_move_clip", {"item_id": self.item().uid, "position_sec": 900})]}, "あれ。"]
-        await self.say("動かして")
+        info, _ = self.connection.handlers["edit_trim_clip"]
+        self.connection.handlers["edit_trim_clip"] = (info, lambda **_: {"ok": True})
+        self.fake.replies = [{"text": "", "calls": [("edit_trim_clip", {"item_id": self.item().uid, "trim_end_sec": 1})]}, "あれ。"]
+        await self.say("削って")
         self.assertIn("変化はありません", self.entries("tool")[0]["summary"])
 
     async def test_errors_keep_the_conversation_usable(self):
@@ -378,7 +379,7 @@ class StudioToolsTest(AgentCase):
         self.assertEqual((card["state"], card["report"]["ok"]), ("done", True), card["summary"])
         self.assertEqual([t.name for t in self.resolve.open.timelines], ["本編_納品版", "灯台_抜粋"])
 
-    async def test_building_is_always_shown_first_unless_the_user_chose_auto(self):
+    async def test_building_is_always_shown_first(self):
         self.studio()
         clip = await self.clip()
         build = {"text": "", "calls": [("studio_build_timeline", {"clip_id": clip.id, "name": "x", "cuts": [{"from_line": 1}]})]}

@@ -4,7 +4,9 @@ import unittest
 from uncheval.llm import estimate_tokens
 from uncheval.mcp_bridge import ToolInfo
 from uncheval.studio_tools import TOOLS as STUDIO
-from uncheval.tool_policy import BLOCKED, COMPACT, DANGER, EDIT, KNOWN, READ, VIEW, NameBook, as_offered, compact, definition, explain, needs_approval, read_arguments, risk_of, verb_of
+from uncheval.tool_policy import (
+    ALWAYS_ASKED, BLOCKED, COMPACT, DANGER, EDIT, KNOWN, PLACING, READ, VIEW, NameBook, as_offered, compact, definition, explain, needs_approval, read_arguments, risk_of, verb_of,
+)  # fmt: skip
 
 from .fakes.tools import DEFINITIONS
 
@@ -28,7 +30,14 @@ class RiskTest(unittest.TestCase):
     def test_when_to_ask(self):
         table = {"auto": [False, False, False, True], "destructive": [False, False, True, True], "always": [False, True, True, True]}
         for mode, expected in table.items():
-            self.assertEqual([needs_approval(r, mode) for r in (READ, VIEW, EDIT, DANGER)], expected, mode)
+            self.assertEqual([needs_approval("x", r, mode) for r in (READ, VIEW, EDIT, DANGER)], expected, mode)
+
+    def test_what_no_setting_can_leave_unasked(self):
+        """Whatever puts a clip on a timeline. In the short list, so that nobody has to look for it."""
+        self.assertEqual(ALWAYS_ASKED, {"edit_add_clips", "edit_move_clip", "timeline_create", "studio_build_timeline"})
+        self.assertLess(PLACING, ALWAYS_ASKED)
+        for mode in ("auto", "destructive", "always", "", "something else"):
+            self.assertEqual({name for name in ALWAYS_ASKED if not needs_approval(name, risk_of(name), mode)}, set(), mode)
 
 
 class ArgumentsTest(unittest.TestCase):

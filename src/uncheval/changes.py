@@ -5,8 +5,14 @@ Resolve's manual does not say what happens to the clips around a change. Measure
 * Moving a clip, or pulling out one of its ends, overwrites what is there. A longer clip is split.
 * Placing never overwrites. What is taken, on any track the clip needs, is left out of it: the clip
   begins later or ends earlier than asked, or nothing is placed at all. Of several clips the rest
-  goes behind the last clip. A range outside the material gives clips without a picture. So the app
-  only lets a clip through when its whole length is free on all its tracks.
+  goes behind the last clip. A range outside the material gives clips without a picture.
+* Scripts take 23.976 and 24, 29.97 and 30, 59.94 and 60 for one another, which puts another part of
+  the material on the timeline, and one such timeline froze Resolve.
+
+So the app only lets a clip be placed or moved when its whole length is free on all the tracks it and
+its linked clips need, when its material goes with the rate of the timeline, and when all of this could
+be read. What cannot be told is refused as well.
+
 * Deleting takes only the clips that were named. With `ripple`, their time is cut out of every track.
 * Positions on an interlaced timeline are counted in fields. With an odd number of fields, picture
   and sound end in different places. The range of the material is always counted in frames.
@@ -33,12 +39,12 @@ Resolve's manual does not say what happens to the clips around a change. Measure
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
 from .resolve_api import Clip
-from .timecode import Format, frames_to_tc, length_label, read_tc, seconds_to_frames
+from .timecode import STANDARD_RATES, Format, Rate, frames_to_tc, length_label, read_tc, seconds_to_frames
 from .tool_policy import without_added
 
 Row = dict[str, Any]
@@ -182,8 +188,6 @@ class Forecast:
     #: Where trimmed clips begin and end afterwards.
     ends: dict[str, tuple[int, int]] = field(default_factory=dict)
     refusal: str = ""
-    #: The same question about the timeline at a later time.
-    again: Callable[[Board], Forecast] = field(default=lambda board: Forecast({}), compare=False, repr=False)
 
     def dress(self, rows: list[dict[str, str]]) -> list[dict[str, str]]:
         """The rows of the approval card with timecodes and names in place of numbers."""
@@ -199,7 +203,7 @@ class Forecast:
 
 
 def foresee(name: str, args: dict[str, Any], board: Board, material: list[Clip | None]) -> Forecast:
-    out = Forecast(without_added(name, args), again=lambda later: foresee(name, args, later, material))
+    out = Forecast(without_added(name, args))
     try:
         _READERS[name](args, board, out, material)
     except ValueError as exc:  # a timecode that does not exist at this rate
@@ -209,12 +213,19 @@ def foresee(name: str, args: dict[str, Any], board: Board, material: list[Clip |
 
 
 def unfit(clip: Clip, fmt: Format) -> str:
-    """Why material of this rate must not go on a timeline of that one, or an empty string."""
-    if clip.format is None or clip.frames <= 1 or clip.runs_in(fmt.rate):  # sound files and stills have no rate of their own
+    """Why this material must not be placed on such a timeline, or moved there. An empty string when it may be.
+
+    Stricter than `Clip.runs_in`, which is about a new timeline made for one clip and also takes 25 fps to 29.97.
+    """
+    if not clip.rate_known:
+        return f"「{clip.name}」の fps を読み取れないため、{fmt.scan_label} のタイムラインに合うかを確かめられません。メディア オフラインになっていないかなど、Resolve の画面で素材を確かめてください。何も実行していません。"
+    whole = clip.rate.is_whole
+    if clip.rateless or whole == fmt.rate.is_whole:
         return ""
+    rates = "・".join(rate for rate in STANDARD_RATES if float(rate) <= 60 and Rate.parse(rate).is_whole == whole)
     return (
-        f"「{clip.name}」は {clip.rate.label} fps、タイムラインは {fmt.scan_label} です。Resolve が素材の違う場所を置いたり、応答しなくなったりする組み合わせのため、"
-        f"配置しません。この素材を置けるのは、{clip.usual_rates} fps のタイムラインです。"
+        f"「{clip.name}」は {clip.rate.label} fps、タイムラインは {fmt.scan_label} です。小数の fps と整数の fps をまたぐと、Resolve が素材の違う場所を置いたり、応答しなくなったりするため、"
+        f"配置も移動もできません。この素材を使えるのは、{'整数' if whole else '小数'}の fps（{rates}）のタイムラインです。何も実行していません。"
     )
 
 
@@ -239,18 +250,28 @@ def _too_early(at: int, board: Board, out: Forecast) -> bool:
 
 
 def _move(args: dict[str, Any], board: Board, out: Forecast, _: Any) -> None:
+    """Resolve would overwrite what is in the way, so every track that the clip and its linked clips go to has to be free."""
     key = args["item_id"]
     if key not in board.clips:
+        out.refusal = "動かすクリップが、開いているタイムラインに見つかりません。studio_check_timeline で item_id を確かめてください。何も実行していません。"
         return
     track, row = board.clips[key]
-    wanted = board.position(args, "start_frame")
+    wanted, index, along = board.position(args, "start_frame"), args.get("track_index"), args.get("move_linked", True)
+    if wanted is None and index is None:
+        out.refusal = "動かす先の指定がありません。position_tc か track_index を指定してください。何も実行していません。"
+        return
     to = round(row["start"]) if wanted is None else wanted
     if _too_early(to, board, out):
         return
-    index = args.get("track_index")
     shift, side = to - round(row["start"]), 0 if index is None else index - _split(track)[1]
-    out.along = board.linked([key]) if args.get("move_linked", True) else []
+    if along and any(one not in board.clips for one in row.get("linked") or []):
+        out.refusal = "リンクしたクリップの一部が見つからず、動く先が空いているかを確かめられないため、移動できません。何も実行していません。"
+        return
+    out.along = board.linked([key]) if along else []
     moving = [key, *out.along]
+    if reason := next((text for one in moving if (text := _unfit_there(one, board))), ""):
+        out.refusal = reason
+        return
     if any(_split(board.clips[one][0])[1] + side < 1 for one in moving):
         out.refusal = "リンクしたクリップも同じ数だけトラックを移るので、行き先のトラックがありません。このクリップだけを移すなら、move_linked を false にしてください。何も実行していません。"
         return
@@ -262,11 +283,16 @@ def _move(args: dict[str, Any], board: Board, out: Forecast, _: Any) -> None:
         )
         return
     goals = {one: f"{kind}{number + side}" for one in moving for kind, number in [_split(board.clips[one][0])]}
+    if absent := [short(goal) for goal in dict.fromkeys(goals.values()) if goal not in board.tracks]:
+        out.refusal = f"{'と'.join(absent)} がまだありません。先に timeline_manage_track で追加してください。何も実行していません。"
+        return
     if _locked([*(board.clips[one][0] for one in moving), *goals.values()], board, out, "移動できません"):
         return
-    for one, goal in goals.items():
-        r = board.clips[one][1]
-        out.hit += board.under(goal, r["start"] + shift, r["end"] + shift, moving)
+    if taken := dict.fromkeys(other for one, goal in goals.items() for r in [board.clips[one][1]] for other in board.under(goal, r["start"] + shift, r["end"] + shift, moving)):
+        out.refusal = f"動く先に {_named(taken, board)} があるため、移動できません。移動すると、重なった部分が消えてしまいます。空いている位置か別のトラックを指定するか、先にそこを空けてください。何も実行していません。"
+        return
+    out.send["move_linked"] = along  # said in any case, because the check was made for it
+    out.rows["item_id"] = ("対象", board.place(key))  # so that a clip that has changed since the question is noticed
     for name in ("position_tc", "start_frame", "position_sec"):
         out.rows[name] = None
         out.send.pop(name, None)
@@ -277,7 +303,23 @@ def _move(args: dict[str, Any], board: Board, out: Forecast, _: Any) -> None:
     if index is not None:
         out.rows["track_index"] = ("トラック", f"{short(track)} → {short(f'{_split(track)[0]}{index}')}" if side else f"{short(track)}（いまと同じ）")
     _tell_linked(out, board, "一緒に動きます")
-    _tell_overwritten(out, board, "移動先")
+
+
+def _unfit_there(key: str, board: Board) -> str:
+    """Why a clip of the timeline must not be moved: its material and the timeline have rates that do not go together."""
+    assert board.format
+    _, row = board.clips[key]
+    if row["type"] in ("generator", "subtitle"):  # made by the timeline itself, at its own rate
+        return ""
+    if not row.get("material"):  # Text+ and other effects, transitions, and material that is no longer in the media pool
+        return f"{board.place(key)} は、メディアプールの素材と結び付いていないため、fps を確かめられません。Resolve の画面で動かしてください。何も実行していません。"
+    return unfit(Clip.of(row["material"]), board.format)
+
+
+def _named(keys: Iterable[str], board: Board) -> str:
+    """The clips in the way, for a sentence."""
+    found = [*keys]
+    return "、".join(board.place(key) for key in found[:4]) + (f" ほか {len(found) - 4} クリップ" if len(found) > 4 else "")
 
 
 def _reach(by: int | None, side: str, changing: list[str], board: Board, out: Forecast) -> tuple[int, str]:
@@ -353,7 +395,9 @@ def _trim(args: dict[str, Any], board: Board, out: Forecast, _: Any) -> None:
         out.ends[one] = (start, end)
         out.hit += reached
     _tell_linked(out, board, "同じ長さだけトリムされます")
-    _tell_overwritten(out, board, "のばした先")
+    if hit := [key for key in dict.fromkeys(out.hit) if key not in out.along]:
+        out.rows["hit"] = ("上書きされるクリップ", board.places(hit))
+        out.warnings.append("のばした先に別のクリップがあります。重なる部分は上書きされて消えます。")
 
 
 def _delete(args: dict[str, Any], board: Board, out: Forecast, _: Any) -> None:
@@ -414,10 +458,14 @@ def _add(args: dict[str, Any], board: Board, out: Forecast, material: list[Clip 
     if reason := next((text for clip in known if (text := unfit(clip, fmt))), ""):
         out.refusal = reason
         return
+    if args.get("media_type") != "video" and (unclear := next((clip.name for clip in known if not clip.sounds_known), "")):
+        out.refusal = f"「{unclear}」に音声が何本あるかを読み取れず、置く先が全部空いているかを確かめられません。映像だけなら、media_type を video にすると置けます。何も実行していません。"
+        return
     lengths = _source_range(args, board, out, known)
     if out.refusal:
         return
 
+    out.send.update({"clips": [clip.id for clip in known], "media_type": args.get("media_type") or "all"})  # exactly what was checked, whatever a name means later
     index = args.get("track_index") or 1
     needed = [_tracks_for(clip, index, args.get("media_type")) for clip in known]
     if empty := next((clip.name for clip, tracks in zip(known, needed, strict=True) if not tracks), ""):
@@ -452,8 +500,7 @@ def _add(args: dict[str, Any], board: Board, out: Forecast, material: list[Clip 
     end = at + sum(length or board.unit for length in lengths)
     if taken := [key for track in tracks for key in board.under(track, at, end)]:
         first = min(board.clips[key][1]["start"] for key in taken)
-        more = f" ほか {len(taken) - 4} クリップ" if len(taken) > 4 else ""
-        out.refusal = f"{board.at(at)} – {board.at(end)} には {'、'.join(board.place(key) for key in taken[:4])}{more} があるため、置けません。配置では上書きされません。"
+        out.refusal = f"{board.at(at)} – {board.at(end)} には {_named(taken, board)} があるため、置けません。上書きはしません。"
         if first > at:
             out.refusal += f"空いているのは {board.at(first)} まで（{board.length(first - at)}）です。素材の範囲をそれに合わせるか、別の位置やトラックを指定してください。"
         else:
@@ -465,12 +512,12 @@ def _add(args: dict[str, Any], board: Board, out: Forecast, material: list[Clip 
     if following is not None and "source_end_frame" not in out.send and any(clip.marked for clip in known[:-1]):
         out.refusal = "イン点・アウト点の付いた素材を続けて置けるのは、後ろに何もない位置だけです。1本ずつ位置を指定してください。何も実行していません。"
         return
-    if None in lengths and following is not None:  # a still, whose length only Resolve knows
-        room = f"次のクリップまでのすき間は {board.length(following - at)} です"
-        if len(known) > 1:
-            out.refusal = f"{room}。長さの分からない素材（静止画など）があるため、1本ずつ位置を指定してください。何も実行していません。"
-        else:
-            out.warnings.append(f"{room}。素材がそれより長いと、そこで切れます。")
+    if None in lengths and following is not None:
+        still = next(clip.name for clip, length in zip(known, lengths, strict=True) if length is None)
+        out.refusal = (
+            f"「{still}」は静止画です。置いたときの長さは Resolve の設定で決まり、先に確かめられないため、後ろにクリップがある位置（次のクリップまで {board.length(following - at)}）には置けません。"
+            "後ろに何もない位置に置き、長さを決めてから動かしてください。何も実行していません。"
+        )
 
 
 def _tracks_for(clip: Clip, index: int, media_type: str | None) -> list[str]:
@@ -480,7 +527,10 @@ def _tracks_for(clip: Clip, index: int, media_type: str | None) -> list[str]:
 
 
 def _source_range(args: dict[str, Any], board: Board, out: Forecast, known: list[Clip]) -> list[int | None]:
-    """Checks which part of the material is asked for. Returns the lengths on the timeline, None where unknown."""
+    """Checks which part of the material is asked for. Returns the room that it needs on the timeline, None where unknown.
+
+    Resolve drops what is left of a frame at the end. Here it is rounded up, so that not even that much overlaps.
+    """
     assert board.format
     names = ("source_start_tc", "source_start_frame", "source_end_tc", "source_end_frame")
     given = any(args.get(name) is not None for name in names)
@@ -490,12 +540,15 @@ def _source_range(args: dict[str, Any], board: Board, out: Forecast, known: list
     lengths: list[int | None] = []
     shown = []
     for clip in known:
-        if clip.frames <= 1:
+        if clip.still:
             lengths.append(None)
-            shown.append("静止画（長さは Resolve の設定どおり）" if clip.format else "長さを読めない素材")
-            if given and clip.format:
+            shown.append("静止画（長さは Resolve の設定どおり）")
+            if given:
                 out.warnings.append("静止画には、使う範囲の指定は効きません。長さは、置いた後にトリムで変えられます。")
             continue
+        if clip.frames < 1:
+            out.refusal = f"「{clip.name}」の長さを読み取れないため、置く先が全部空いているかを確かめられません。Resolve の画面で素材を確かめてください。何も実行していません。"
+            return []
         first, last, part = args.get("source_start_frame") or 0, args.get("source_end_frame"), ""
         if not given and (used := clip.used(args.get("media_type"))):
             if len(set(used.values())) > 1:  # the two would not even begin at the same place
@@ -521,11 +574,11 @@ def _source_range(args: dict[str, Any], board: Board, out: Forecast, known: list
         if given or (clip.marked and len(known) == 1):  # several clips can only share one range, so there Resolve goes by the points
             out.send.update({"source_start_frame": first, "source_end_frame": last})
         if clip.format:
-            lengths.append(max(1, math.floor((last - first) / clip.rate.exact * board.format.rate.exact)) * board.unit)
-        else:  # sound also ends between the two fields of a frame
-            whole = not (given or clip.marked)  # a range ends with a whole frame of the project, the file itself need not
-            seconds = clip.seconds if whole else (last - first) / clip.rate.exact
-            lengths.append(max(1, math.floor(seconds * board.format.count_rate.exact)))
+            lengths.append(math.ceil((last - first) / clip.rate.exact * board.format.rate.exact) * board.unit)
+        elif given or clip.marked:  # sound also ends between the two fields of a frame
+            lengths.append(math.ceil((last - first) / clip.rate.exact * board.format.count_rate.exact))
+        else:  # a range ends with a whole frame of the project, the file itself need not, and it only tells the whole ones
+            lengths.append(math.floor(clip.seconds * board.format.count_rate.exact) + 1)
         shown.append(f"{part}{clip.tc(first)} – {clip.tc(last)}（{length_label(last - first, clip.rate)}）")
     out.rows.update(dict.fromkeys(names))
     out.rows["range"] = ("素材の範囲", "\n".join(shown))
@@ -603,13 +656,6 @@ FORESEEN = frozenset(_READERS)
 def _tell_linked(out: Forecast, board: Board, fate: str) -> None:
     if out.along:
         out.rows["linked"] = ("リンクしたクリップ", f"{board.places(out.along)}\n（{fate}）")
-
-
-def _tell_overwritten(out: Forecast, board: Board, where: str) -> None:
-    hit = [key for key in dict.fromkeys(out.hit) if key not in out.along]
-    if hit:
-        out.rows["hit"] = ("上書きされるクリップ", board.places(hit))
-        out.warnings.append(f"{where}に別のクリップがあります。重なる部分は上書きされて消えます。")
 
 
 # -- afterwards --------------------------------------------------------------------------------------

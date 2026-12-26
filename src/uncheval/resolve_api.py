@@ -11,7 +11,7 @@ import logging
 import math
 import tempfile
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
@@ -58,6 +58,7 @@ class Clip:
     format: Format | None
     counts_fields: bool
     seconds: Fraction = Fraction(0)  # of a sound file, to the count of the open timeline, which is finer than its own frames
+    rate_known: bool = True  # else Resolve tells none, and everything here that rests on it is made up
 
     @property
     def id(self) -> str:
@@ -85,6 +86,15 @@ class Clip:
         return not timeline.ntsc or self.rate.odd is not None or self.rate.nominal % 25 == 0
 
     @property
+    def still(self) -> bool:
+        return self.format is not None and self.frames == 1
+
+    @property
+    def rateless(self) -> bool:
+        """Stills and sound files. Resolve gives the frame rate of the project for them, which says nothing about them."""
+        return self.still or self.format is None and not self.raw.get("frames") and not self.raw.get("codec")
+
+    @property
     def timeline_rates(self) -> list[str]:
         return [rate for rate in STANDARD_RATES if self.runs_in(Rate.parse(rate))]
 
@@ -102,6 +112,13 @@ class Clip:
     def sound_tracks(self) -> int:
         """How many audio tracks the clip takes up on a timeline."""
         return len(self._sounds) or int(str(self.raw.get("audio_channels") or "0").strip() != "0")
+
+    @property
+    def sounds_known(self) -> bool:
+        """Whether `sound_tracks` is certain. Material that says nothing about its sound may have some."""
+        mapping = self.raw.get("audio_mapping") or {}
+        silent = str(self.raw.get("audio_channels") or "").strip() == "0" or (mapping.get("embedded_audio_channels") == 0 and not mapping.get("linked_audio"))
+        return bool(self._sounds) or silent or self.still
 
     @property
     def marked(self) -> bool:
@@ -147,6 +164,14 @@ class Clip:
             "codec": self.raw.get("codec") or "",
             "transcript": self.raw.get("transcript"),
         }
+
+    @classmethod
+    def of(cls, raw: dict[str, Any]) -> Clip:
+        """Also of material that tells no frame rate, as when its file is missing. Then the length is unknown, too."""
+        try:
+            return cls.from_raw(raw)
+        except ValueError:
+            return replace(cls.from_raw({**raw, "fps": 24, "frames": 0, "duration": ""}), raw=raw, rate_known=False)
 
     @classmethod
     def from_raw(cls, raw: dict[str, Any]) -> Clip:
@@ -327,13 +352,7 @@ class ResolveApi:
 
     async def find_clips(self, project_id: str, refs: list[str]) -> list[Clip | None]:
         """Media pool clips by id or name, looked up as the tool server does. None: not there, or not clear which one."""
-        found: list[Clip | None] = []
-        for raw in await self.run(scripts.FIND_CLIPS, project_id=project_id, refs=refs):
-            try:
-                found.append(Clip.from_raw(raw) if raw else None)
-            except ValueError:  # offline media can lack a frame rate: then the length is unknown too
-                found.append(Clip.from_raw({**raw, "fps": 24, "frames": 0, "duration": ""}))
-        return found
+        return [raw and Clip.of(raw) for raw in await self.run(scripts.FIND_CLIPS, project_id=project_id, refs=refs)]
 
     async def transcript(self, project_id: str, clip_id: str) -> dict[str, Any]:
         """All transcript segments, read in pages so that a long programme cannot time out."""
@@ -367,8 +386,9 @@ class ResolveApi:
             await asyncio.sleep(0)
         return found
 
-    async def timeline_items(self, project_id: str, timeline_id: str | None, *, fades: bool = False, links: bool = False) -> dict[str, Any]:
-        raw = await self.run(scripts.TIMELINE_ITEMS, project_id=project_id, timeline_id=timeline_id, seconds=45, fades=fades, links=links)
+    async def timeline_items(self, project_id: str, timeline_id: str | None, *, fades: bool = False, links: bool = False, about: Sequence[str] = ()) -> dict[str, Any]:
+        """The clips of a timeline. `links` adds what is linked to each, and `about` the material of these clips and of the ones linked to them."""
+        raw = await self.run(scripts.TIMELINE_ITEMS, project_id=project_id, timeline_id=timeline_id, seconds=45, fades=fades, links=links or bool(about), about=list(about))
         return {**describe_timeline(raw), "items": raw["items"], "markers": raw["markers"], "truncated": raw["truncated"]}
 
     async def snapshot(self, project_id: str) -> dict[str, Any]:

@@ -275,7 +275,7 @@ same_project()
 t = find_timeline(A["timeline_id"]) if A["timeline_id"] else project.GetCurrentTimeline()
 if not t:
     raise Exception("STUDIO:NO_TIMELINE")
-d = about(t)
+d, things = about(t), {}
 d["items"], d["truncated"] = {}, False
 d["markers"] = dict((str(int(float(k))), [text(v.get("color")), text(v.get("name"))]) for k, v in (t.GetMarkers() or {}).items())
 for kind in ("video", "audio", "subtitle"):
@@ -287,6 +287,8 @@ for kind in ("video", "audio", "subtitle"):
                 break
             sort = "subtitle" if kind == "subtitle" else text(x.GetType())
             row = {"id": x.GetUniqueId(), "type": sort, "name": text(x.GetName()), "start": x.GetStart(), "end": x.GetEnd()}
+            if sort == "audio":  # sound can begin and end between two frames, and then takes up both of them
+                row.update({"start": int(round(x.GetStart(True), 3) // 1), "end": -int(-round(x.GetEnd(True), 3) // 1)})
             if sort not in ("transition", "subtitle"):  # titles on a video track are of the type "generator"
                 row["enabled"] = bool(x.GetClipEnabled())
                 if A["links"]:
@@ -300,7 +302,13 @@ for kind in ("video", "audio", "subtitle"):
                 if A["fades"] and kind == "audio":
                     row["fades"] = x.GetFades()
             rows.append(row)
+            things[row["id"]] = (x, row)
         d["items"][kind + str(i)] = {"sub_type": text(t.GetTrackSubType("audio", i)) if kind == "audio" else "", "locked": bool(t.GetIsTrackLocked(kind, i)), "rows": rows}
+for u in A["about"]:  # what these clips and the ones linked to them are made of
+    for v in [u] + ((things[u][1].get("linked") or []) if u in things else []):
+        if v in things and things[v][1]["type"] not in ("generator", "subtitle", "transition"):
+            m = things[v][0].GetMediaPoolItem()
+            things[v][1]["material"] = clip_info(m, []) if m else None
 result = d
 """
 

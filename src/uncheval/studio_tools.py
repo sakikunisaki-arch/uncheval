@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from . import builder, digest
+from .changes import unfit
 from .llm import estimate_tokens
 from .mcp_bridge import ScriptFailure, ToolInfo, ToolResult
 from .resolve_api import Clip, ResolveApi
@@ -210,6 +211,8 @@ class StudioTools:
                 candidate = digest.picture_candidate(n, line, (line.start + line.end) // 2, clip, score=3, reason="")
             cuts.append(digest.new_cut(cuts, candidate, clip))
         fmt = clip.format
+        if problem := unfit(clip, fmt):  # an odd rate, whose nearest standard is on the other side
+            raise ValueError(problem)
         if args.get("length_seconds"):
             missing = digest.fit(cuts, digest.target_frames(float(args["length_seconds"]), fmt, clip), clip)
             if missing:

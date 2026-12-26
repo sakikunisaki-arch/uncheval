@@ -189,8 +189,8 @@ class Item:
     def GetUniqueId(self): return self.uid
     def GetType(self): return self.kind
     def GetName(self): return self.name
-    def GetStart(self): return self.start
-    def GetEnd(self): return self.end
+    def GetStart(self, subframe=False): return float(self.start) if subframe else int(self.start)
+    def GetEnd(self, subframe=False): return float(self.end) if subframe else int(self.end)
     def GetDuration(self): return self.end - self.start
     def GetMediaPoolItem(self): return self.clip
     def GetClipEnabled(self): return self.enabled
@@ -549,11 +549,11 @@ class Clip:
 
 
 class Sound(Clip):
-    """A sound file. It has the rate of the project, and tells its length in the rate of the open timeline."""
+    """A sound file. It has the rate of the project, and tells its length in the rate of the open timeline. No codec for a picture."""
 
     def __init__(self, project: Project, name: str, seconds: str) -> None:
         fps = str(project.settings["timelineFrameRate"])
-        super().__init__(name, fps, Fraction(seconds) * Rate.parse(fps).exact, "00:00:00:00", None)
+        super().__init__(name, fps, Fraction(seconds) * Rate.parse(fps).exact, "00:00:00:00", None, codec="")
         self.project = project
 
     def GetClipProperty(self, name=None):
