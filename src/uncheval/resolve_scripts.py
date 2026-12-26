@@ -116,7 +116,7 @@ def lasts(d):
     # Resolve 21.1.2 quit once while a script was dealing with stills.
     try:
         return int(float(d["frames"] or 0)) > 1 or d["audio_channels"] not in ("", "0")
-    except ValueError:
+    except Exception:
         return False
 
 def restore_project(before):
