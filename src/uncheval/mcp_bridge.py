@@ -18,15 +18,22 @@ from typing import Any, TextIO
 import anyio
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from mcp.types import PaginatedRequestParams
+from mcp.types import INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PaginatedRequestParams
 
-from .config import data_dir
+from .config import Program, data_dir
 
 log = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT = 25.0
 CALL_TIMEOUT = 90.0
 MAX_LOG_BYTES = 1_000_000
+#: With these answers a server has refused the request itself. After anything else it may have worked on it.
+NOT_RUN = {INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS}
+
+
+def maybe_done(reason: str) -> str:
+    """What people read about a change that was sent and never confirmed. Nothing in this app sends it again."""
+    return f"実行済みの可能性があります。{reason}同じ命令は送り直していません。Resolve の画面で確かめてください。"
 
 
 @dataclass(frozen=True)
@@ -46,32 +53,39 @@ class ToolResult:
     data: Any = None
     error: str = ""
     images: list[dict[str, str]] = field(default_factory=list)
-    #: The call was sent but no answer came back, so Resolve may have carried it out.
+    #: The call was sent and nobody knows how it ended, so Resolve may have carried it out.
     uncertain: bool = False
+    #: False when the call has never left this app.
+    sent: bool = True
 
 
 class MCPConnection:
     def __init__(
         self,
         label: str,
-        command: str,
-        args: list[str] | None = None,
-        env: dict[str, str] | None = None,
+        find: Callable[[], Program],
         *,
+        check: Callable[[dict[str, ToolInfo], str], dict[str, str]] = lambda tools, version: {},
         gate: asyncio.Lock | None = None,
         on_change: Callable[[], None] | None = None,
         connect_timeout: float = CONNECT_TIMEOUT,
     ) -> None:
         self.label = label
-        self.command, self.args, self.env = command, list(args or []), dict(env or {})
-        self.state = "off"  # off / connecting / ready / failed
+        #: Asked before every start, so that a server which was put in place meanwhile is found.
+        self._find = find
+        self.program = Program()
+        self.state = "off"  # off / absent / connecting / ready / failed
         self.error = ""
         self.server_name = self.server_version = ""
         self.tools: dict[str, ToolInfo] = {}
+        #: Tools of the connected server that must not be used, with the reason (see contract.py).
+        self.unfit: dict[str, str] = {}
+        self._check = check
         self.connect_timeout = connect_timeout
         self._session: ClientSession | None = None
         self._owner: asyncio.Task[None] | None = None
         self._restart: asyncio.Task[bool] | None = None
+        self._over = False
         self._stop = asyncio.Event()
         self._lifecycle = asyncio.Lock()
         # Shared by all connections: Resolve's scripting interface is used by one call at a time.
@@ -84,15 +98,21 @@ class MCPConnection:
 
     # -- lifecycle -----------------------------------------------------------------------
 
-    async def start(self) -> bool:
-        """(Re)connect. Returns whether the server is usable; the reason is in `error`."""
+    async def start(self, *, again: bool = True) -> bool:
+        """(Re)connect. Returns whether the server is usable; the reason is in `error`.
+
+        Without `again`, a connection that works by the time it is this one's turn is left alone.
+        """
         async with self._lifecycle:
+            if self._over or (self.ready and not again):
+                return self.ready
             await self._shut_down()
-            if not self.command:
-                self._set("failed", "起動するプログラムが設定されていません。")
+            self.program = program = self._find()
+            if not program.command:
+                self._set("absent", program.missing)
                 return False
-            if any(c in self.command for c in "/\\") and not Path(self.command).is_file():
-                self._set("failed", f"プログラムが見つかりません: {self.command}")
+            if any(c in program.command for c in "/\\") and not Path(program.command).is_file():
+                self._set("failed", f"プログラムが見つかりません: {program.command}")
                 return False
             self._stop = asyncio.Event()
             started: asyncio.Future[None] = asyncio.get_running_loop().create_future()
@@ -109,7 +129,19 @@ class MCPConnection:
             self._set("failed", reason)
             return False
 
+    async def reach(self, patience: float) -> bool:
+        """Connect if need be. A server that hangs keeps nobody waiting longer than this; the try goes on behind."""
+        if not self.ready:
+            if self._restart is None or self._restart.done():
+                self._restart = asyncio.create_task(self.start(again=False))
+            await asyncio.wait({self._restart}, timeout=patience)
+        return self.ready
+
     async def stop(self) -> None:
+        """For good: other settings make another connection."""
+        self._over = True
+        if self.state == "connecting":  # nobody has to wait for the end of it
+            self._stop.set()
         async with self._lifecycle:
             await self._shut_down()
             self._set("off")
@@ -130,7 +162,7 @@ class MCPConnection:
         errlog = _open_log(self.label)
         log_start = errlog.tell()
         try:
-            params = StdioServerParameters(command=self.command, args=self.args, env=self.env)
+            params = StdioServerParameters(command=self.program.command, args=self.program.args, env=self.program.env)
             async with stdio_client(params, errlog=errlog) as (raw_read, write):
                 # Relay the incoming stream, so that the end of the server process is noticed
                 # immediately instead of at the next call.
@@ -196,46 +228,69 @@ class MCPConnection:
             cursor = page.next_cursor
             if not cursor:
                 break
-        self.tools = tools
+        self.tools, self.unfit = tools, self._check(tools, self.server_version)
 
     def _set(self, state: str, error: str = "") -> None:
+        if (state, error) == (self.state, self.error) and state != "ready":
+            return
         self.state, self.error = state, error
         self._on_change()
 
     # -- calls ---------------------------------------------------------------------------
 
     async def call(self, name: str, arguments: dict[str, Any] | None = None, timeout: float = CALL_TIMEOUT) -> ToolResult:
-        """Call a tool. Never raises for tool or connection problems, except when cancelled."""
+        """Call a tool. Never raises for tool or connection problems, except when cancelled.
+
+        A call is sent once and never again: when the answer is lost, nobody knows whether it was carried
+        out, and a change that happens twice is worse than one that has to be looked at.
+        """
         if not self.ready:
-            return ToolResult(False, error=self.error or f"{self.label} に接続していません。")
+            return self._unsent()
         async with self._gate:
             session = self._session
             if session is None:
-                return ToolResult(False, error=self.error or f"{self.label} に接続していません。")
+                return self._unsent()
             try:
                 raw = await asyncio.wait_for(session.call_tool(name, arguments or {}), timeout)
             except TimeoutError:
                 # A server that stopped answering cannot be trusted with the next call.
+                self._session = None
                 self._restart = asyncio.create_task(self.start())
-                return ToolResult(
-                    False,
-                    error=f"{timeout:.0f} 秒待っても応答がありません。Resolve 側では実行された可能性があるので、結果を確認してください。",
-                    uncertain=True,
-                )
+                return ToolResult(False, error=f"{timeout:.0f} 秒待っても、サーバーから応答がありませんでした。", uncertain=True)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                lost = "closed" in str(exc).lower()
-                return ToolResult(False, error=f"通信に失敗しました: {_explain(exc)}", uncertain=lost)
-        return read_result(raw)
+                code, reason = getattr(getattr(exc, "error", None), "code", 0), _explain(exc)
+                if code in NOT_RUN:
+                    return ToolResult(False, error=f"サーバーが命令を受け付けませんでした（{reason}）。")
+                lost = "応答を受け取る前に、サーバーとの接続が切れました。"
+                return ToolResult(False, error=lost if "closed" in reason.lower() else f"サーバーの応答を受け取れませんでした（{reason}）。", uncertain=True)
+        answer = read_result(raw)
+        if name == "run_script" and "timed out" in answer.error:  # Resolve's own server gave up on a script half-way
+            answer.uncertain = True
+        return answer
+
+    def _unsent(self) -> ToolResult:
+        return ToolResult(False, error=self.problem, sent=False)
+
+    @property
+    def problem(self) -> str:
+        """Why nothing can be sent now, or an empty string."""
+        if self.ready:
+            return ""
+        return self.error or ("サーバーにつないでいる途中です。" if self.state in ("ready", "connecting") else "サーバーに接続していません。")
 
 
 class ScriptFailure(Exception):
-    """A Resolve script raised, or the server refused to run it."""
+    """A Resolve script raised, or could not be run.
 
-    def __init__(self, message: str, *, uncertain: bool = False) -> None:
-        super().__init__(message)
-        self.uncertain = uncertain
+    `uncertain` means that it was to change something and nobody knows whether it did. The message
+    says so then, and `reason` is only what went wrong.
+    """
+
+    def __init__(self, reason: str, *, uncertain: bool = False) -> None:
+        super().__init__(maybe_done(reason) if uncertain else reason)
+        self.reason, self.uncertain = reason, uncertain
 
 
 def read_result(raw: Any) -> ToolResult:

@@ -1,15 +1,26 @@
 {
   "resolve_get_status": {"about": "The project and what is open.", "args": {}},
+  "resolve_open_page": {"about": "Opens a page of Resolve.", "args": {"page": "media|photo|cut|edit|fusion|color|fairlight|deliver"}},
   "resolve_save_project": {"about": "Saves the project.", "args": {}},
-  "mediapool_list_clips": {"about": "Material in the media pool.", "args": {"bin_path?": "string", "recursive?": "boolean", "search?": "string", "limit?": "integer"}},
-  "mediapool_create_bin": {"about": "Makes a bin.", "args": {"name": "string", "parent_bin_path?": "string", "set_as_current?": "boolean"}},
-  "mediapool_delete_clips": {"about": "Deletes material from the media pool.", "args": {"clips": "strings", "confirm?": "boolean"}},
+  "mediapool_list_bins": {"about": "Bins of the media pool.", "args": {}},
+  "mediapool_list_clips": {"about": "Material in the media pool.", "args": {"bin_path?": "string", "recursive?": "boolean=false", "search?": "string", "limit?": "integer=100"}},
+  "mediapool_create_bin": {"about": "Makes a bin.", "args": {"name": "string", "parent_bin_path?": "string", "set_as_current?": "boolean=false"}},
+  "mediapool_import_media": {"about": "Imports files.", "args": {"file_paths": "strings", "bin_path?": "string"}},
+  "mediapool_move_clips": {"about": "Puts material in another bin.", "args": {"clips": "strings", "target_bin_path": "string"}},
+  "mediapool_update_clip": {
+    "about": "Changes what the media pool says about a clip.",
+    "args": {
+      "clip": "string", "new_name?": "string", "clip_color?": "string", "clear_clip_color?": "boolean=false", "add_flag?": "string", "clear_flag?": "string", "mark_in_frame?": "integer",
+      "mark_out_frame?": "integer", "clear_mark_in_out?": "boolean=false", "metadata?": "object"
+    }
+  },
+  "mediapool_delete_clips": {"about": "Deletes material from the media pool.", "args": {"clips": "strings", "confirm?": "boolean=false"}},
   "timeline_create": {
     "about": "Makes a timeline.",
-    "args": {"name": "string", "clips?": "strings", "start_timecode?": "string", "fps?": "number", "width?": "integer", "height?": "integer", "drop_frame?": "boolean", "scan_type?": "progressive|interlaced"}
+    "args": {"name": "string", "clips?": "strings", "start_timecode?": "string", "fps?": "number", "width?": "integer", "height?": "integer", "drop_frame?": "boolean=false", "scan_type?": "progressive|interlaced"}
   },
   "timeline_switch": {"about": "Opens a timeline.", "args": {"name": "string"}},
-  "timeline_get_overview": {"about": "Tracks and clips of the open timeline.", "args": {"include_audio?": "boolean", "include_subtitles?": "boolean", "include_markers?": "boolean"}},
+  "timeline_get_overview": {"about": "Tracks and clips of the open timeline.", "args": {"include_audio?": "boolean=true", "include_subtitles?": "boolean=false", "include_markers?": "boolean=true"}},
   "timeline_manage_track": {
     "about": "Changes a track.",
     "args": {"action": "add|delete|rename|enable|disable|lock|unlock", "track_type": "video|audio|subtitle", "track_index?": "integer", "name?": "string", "audio_sub_type?": "string"}
@@ -17,39 +28,48 @@
   "edit_add_clips": {
     "about": "Places material on the open timeline.",
     "args": {
-      "clips": "strings", "track_index?": "integer", "position_sec?": "number Seconds from the start of the timeline.", "record_frame?": "integer A frame of the timeline.",
-      "source_start_frame?": "integer", "source_end_frame?": "integer", "media_type?": "all|video|audio"
+      "clips": "strings", "track_index?": "integer", "position_sec?": "number -- Seconds from the start of the timeline.", "record_frame?": "integer -- A frame of the timeline.",
+      "source_start_frame?": "integer", "source_end_frame?": "integer", "media_type?": "all|video|audio=all"
     }
   },
   "edit_move_clip": {
     "about": "Moves a clip.",
-    "args": {"item_id": "string", "position_sec?": "number Seconds from the start of the timeline.", "start_frame?": "integer A frame of the timeline.", "track_index?": "integer", "move_linked?": "boolean"}
+    "args": {"item_id": "string", "position_sec?": "number -- Seconds from the start of the timeline.", "start_frame?": "integer -- A frame of the timeline.", "track_index?": "integer", "move_linked?": "boolean=true"}
   },
   "edit_trim_clip": {
     "about": "Trims the ends of a clip.",
     "args": {
-      "item_id": "string", "trim_start_sec?": "number Seconds to cut from the head.", "trim_end_sec?": "number Seconds to cut from the tail.",
-      "trim_start_frames?": "integer", "trim_end_frames?": "integer", "update_linked?": "boolean"
+      "item_id": "string", "trim_start_sec?": "number -- Seconds to cut from the head.", "trim_end_sec?": "number -- Seconds to cut from the tail.",
+      "trim_start_frames?": "integer", "trim_end_frames?": "integer", "update_linked?": "boolean=true"
     }
   },
-  "edit_delete_clips": {"about": "Deletes clips from the open timeline.", "args": {"item_ids?": "strings", "ripple?": "boolean", "delete_all_gaps?": "boolean"}},
+  "edit_delete_clips": {"about": "Deletes clips from the open timeline.", "args": {"item_ids?": "strings", "ripple?": "boolean=false", "delete_all_gaps?": "boolean=false"}},
   "edit_clip_properties": {
     "about": "Changes how a clip looks and sounds.",
     "args": {
       "item_id": "string", "zoom_x?": "number", "zoom_y?": "number", "pan?": "number", "tilt?": "number", "rotation?": "number", "opacity?": "number", "audio_volume_db?": "number", "audio_pan?": "number",
-      "speed_percent?": "number", "ripple_on_speed?": "boolean", "fade_in_frames?": "integer", "fade_out_frames?": "integer", "enabled?": "boolean", "clip_color?": "string"
+      "speed_percent?": "number", "ripple_on_speed?": "boolean=false", "fade_in_frames?": "integer", "fade_out_frames?": "integer", "enabled?": "boolean", "clip_color?": "string"
     }
   },
   "edit_add_transition": {
     "about": "Adds a transition.",
-    "args": {"item_id": "string", "transition_type?": "string", "category?": "simple|fusion|ofx|audio", "position?": "start|end", "alignment?": "left|center|right", "duration_frames?": "integer"}
+    "args": {
+      "item_id": "string", "transition_type?": "string=Cross Dissolve", "category?": "simple|fusion|ofx|audio=simple", "position?": "start|end=end", "alignment?": "left|center|right=center",
+      "duration_frames?": "integer"
+    }
   },
   "edit_markers": {
     "about": "Lists, adds or deletes markers.",
     "args": {
-      "action": "add|delete|list", "target?": "timeline|clip|mediapool", "target_id?": "string", "offset_sec?": "number", "frame?": "integer", "color?": "string", "name?": "string", "note?": "string",
-      "duration_frames?": "integer"
+      "action": "add|delete|list", "target?": "timeline|clip|mediapool=timeline", "target_id?": "string", "offset_sec?": "number", "frame?": "integer", "color?": "string=Blue", "name?": "string=",
+      "note?": "string=", "duration_frames?": "integer=1"
     }
   },
-  "edit_playhead": {"about": "Moves the playhead.", "args": {"timecode?": "string", "offset_sec?": "number"}}
+  "edit_playhead": {"about": "Moves the playhead.", "args": {"timecode?": "string", "offset_sec?": "number"}},
+  "edit_ripple_delete_silence": {
+    "about": "Cuts silence out and closes the gaps.",
+    "args": {
+      "item_id": "string", "threshold_db?": "number=-25.0", "min_silence_frames?": "integer", "pre_head_frames?": "integer=0", "post_tail_frames?": "integer=0", "cross_fade_audio?": "boolean=false"
+    }
+  }
 }

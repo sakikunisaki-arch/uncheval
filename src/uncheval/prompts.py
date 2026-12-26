@@ -22,11 +22,14 @@ CHAT_RULES = """あなたは DaVinci Resolve で作業する編集者の助手�
 8. 保存について書くときは、「ライブ保存が有効だと自動保存されます」と書く。保存していない、とは言い切らない。"""
 
 
-def chat_system(extra: str) -> str:
-    extra = extra.strip()
-    if not extra:
-        return CHAT_RULES
-    return f"{CHAT_RULES}\n\nユーザーの追加指示（上の「守ること」と食い違う場合は、上を優先する）:\n{extra}"
+def chat_system(extra: str, limits: dict[str, list[str]] | None = None) -> str:
+    """The rules, what cannot be done at the moment (the reason, and the operations), and the user's own additions."""
+    parts = [CHAT_RULES]
+    if rows := "\n".join(f"- {'、'.join(labels)}（理由: {reason}）" for reason, labels in (limits or {}).items() if labels):
+        parts.append(f"いま使えない操作（頼まれたら、使えないことと理由を伝える）:\n{rows}")
+    if extra.strip():
+        parts.append(f"ユーザーの追加指示（上の「守ること」と食い違う場合は、上を優先する）:\n{extra.strip()}")
+    return "\n\n".join(parts)
 
 
 # -- digest ----------------------------------------------------------------------------------

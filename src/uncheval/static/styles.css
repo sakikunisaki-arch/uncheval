@@ -74,7 +74,7 @@ ul, ol { padding-left: 1.5em; }
 .state small { color: var(--soft); font-size: 12px; white-space: nowrap; }
 .state-name { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--teal-text); }
-.dot.connecting, .dot.off { background: none; border: 2px solid var(--soft); }
+.dot.connecting, .dot.off, .dot.absent { background: none; border: 2px solid var(--soft); }
 .dot.failed { background: var(--red-text); border-radius: 1px; }
 
 /* -- controls ------------------------------------------------------------------------------ */
@@ -403,7 +403,7 @@ body:has(.composer) > .toasts { bottom: 112px; }
 .thinking { margin: 6px 0 10px; padding-left: 12px; border-left: 2px solid var(--line); color: var(--soft); font-size: 12px; white-space: pre-wrap; }
 .entry.note { display: flex; gap: 8px; align-items: flex-start; color: var(--soft); }
 .entry.note .icon { margin-top: 2px; }
-.entry.note p { flex: 1; }
+.entry.note p { flex: 1; white-space: pre-line; }
 .entry.note.error { color: var(--red-text); }
 .entry.note.warning { color: var(--amber-text); }
 .tool { display: grid; gap: 8px; padding: 10px 14px; border-radius: 4px; background: #2f2f2f; }

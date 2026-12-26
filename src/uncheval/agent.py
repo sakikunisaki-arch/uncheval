@@ -16,16 +16,17 @@ from typing import Any
 
 from .changes import FORESEEN, Board, Forecast, differences, foresee, in_frames, playhead, setback, unfit
 from .config import AppConfig
+from .contract import NEIGHBOURS
 from .events import EventHub
 from .llm import LLMClient, LLMError, ModelInfo, Reply, estimate_tokens, message_tokens, text_tool_calls
-from .mcp_bridge import MCPConnection, ScriptFailure, ToolInfo, ToolResult, error_text
+from .mcp_bridge import MCPConnection, ScriptFailure, ToolInfo, ToolResult, error_text, maybe_done
 from .prompts import chat_system
 from .resolve_api import Clip, ResolveApi
 from .studio_tools import TOOLS as STUDIO
 from .studio_tools import StudioTools
 from .timecode import Format, Rate
 from .tool_policy import (
-    BLOCKED, COMPACT, DANGER, OFF_BY_DEFAULT, PLACING, READ, REST, RISK_LABELS, SETTLED, SHOWS, VIEW, NameBook, as_offered, compact, definition, explain, item_ids, label_of, needs_approval, outdated,
+    BLOCKED, COMPACT, DANGER, OFF_BY_DEFAULT, PLACING, READ, REST, RISK_LABELS, SETTLED, SHOWS, VIEW, NameBook, as_offered, compact, definition, explain, item_ids, label_of, needs_approval,
     read_arguments, risk_of, summary_of, without_added,
 )  # fmt: skip
 
@@ -36,8 +37,17 @@ SAME_CALL_LIMIT = 3
 #: Resolve redraws its window after every change. Removing a track 0.02 seconds after the clips on it
 #: made 21.1.2 quit with "Assertion failed: layerItem", so it gets a moment after each change.
 SETTLE = 0.3
+#: How long a turn waits for a server that is not connected (seconds). One that hangs is tried further behind.
+PATIENCE = 8.0
 #: Placing and moving stop here. Every other change is only announced with a warning when the timeline cannot be read.
 UNSEEN = "タイムラインか素材を読み取れず、置く先が空いているかと、fps が合うかを確かめられないため、実行していません。Resolve に付属のサーバーとの接続と、Resolve に確認画面が開いたままになっていないかを見てください。"
+
+
+#: For the card, after a look at the timeline behind a change that nobody confirmed.
+NOT_SEEN = "読み直した時点では、タイムラインに変化はありません。後から変わることもあります。"
+#: Why everything behind such a change stops, and what the model has to do then.
+UNSURE = "前の操作が実行済みかどうか分からない"
+_LOOK = "同じ変更を送り直さないでください。Resolve の画面で確かめるよう、ユーザーに伝えてください。"
 
 
 class ChatError(Exception):
@@ -56,6 +66,10 @@ class Agent:
         self._count = 0
         self.can_continue = False
         self.context_note: dict[str, int] = {}
+        #: What nobody can use now although the settings allow it: the reason, and the operations.
+        self._limits: dict[str, list[str]] = {}
+        #: The last change that was sent and never confirmed. Until a person has looked, every other one is asked for.
+        self._doubt = ""
 
     # -- state for the screen ----------------------------------------------------------------
 
@@ -120,6 +134,7 @@ class Agent:
         await self.stop()
         self.messages, self.entries, self.book = [], [], NameBook()
         self.can_continue, self.context_note = False, {}
+        self._limits, self._doubt = {}, ""
         self.hub.publish("chat_reset")
         self._status()
 
@@ -132,41 +147,71 @@ class Agent:
     # -- tools -----------------------------------------------------------------------------------
 
     def toolbox(self) -> list[dict[str, Any]]:
-        """All tools with their risk and whether they are offered to the model, for the settings."""
+        """All tools with their risk and whether they are offered to the model, for the settings.
+
+        Those of the chat server are listed also when it is not there, or lacks one, with the reason.
+        """
         cfg = self._config()
         rows = []
-        for source, tools, ready in (("app", STUDIO, self.api.available), ("mcp", self.primary.tools, self.primary.ready)):
+        known = {name: ToolInfo(name, "", {}) for name in NEIGHBOURS}
+        for source, tools in (("app", STUDIO), ("mcp", {**known, **self.primary.tools})):
             for info in tools.values():
                 if info.name in BLOCKED:
                     continue
-                reason, on, usable = "", True, ready
+                off, problem = "", self._unusable(info.name)
                 if info.name in cfg.disabled_tools:
-                    on, reason = False, "設定でオフにしています。"
+                    off = "設定でオフにしています。"
                 elif info.name in cfg.enabled_tools:
                     pass
                 elif info.name in OFF_BY_DEFAULT:
-                    on, reason = False, OFF_BY_DEFAULT[info.name]
+                    off = OFF_BY_DEFAULT[info.name]
                 elif cfg.tool_profile == "compact" and info.name not in COMPACT:
-                    on, reason = False, "よく使うツールだけを渡す設定のため、オフです。"
-                if on and info.name in PLACING and not self.api.available:
-                    usable, reason = False, "置く先が空いているかを確かめられないため、使えません。Resolve に付属のサーバーにつながると使えます。"
+                    off = "よく使うツールだけを渡す設定のため、オフです。"
                 risk = risk_of(info.name, None, info)
                 rows.append(
-                    {"name": info.name, "label": label_of(info.name), "risk": risk, "risk_label": RISK_LABELS[risk], "source": source, "on": on and usable, "enabled": on,
-                     "reason": reason, "description": summary_of(info)[0][:300], "asks": needs_approval(info.name, risk, cfg.approval_mode)}
+                    {"name": info.name, "label": label_of(info.name), "risk": risk, "risk_label": RISK_LABELS[risk], "source": source, "on": not (off or problem), "enabled": not off,
+                     "usable": not problem, "reason": problem or off, "description": summary_of(info)[0][:300], "asks": needs_approval(info.name, risk, cfg.approval_mode)}
                 )  # fmt: skip
         return rows
+
+    def _unusable(self, name: str) -> str:
+        """Why nobody can use this tool now, whatever the settings say, or an empty string."""
+        if name in STUDIO:
+            return self.api.problem
+        if problem := self.primary.problem:
+            return problem
+        if name not in self.primary.tools:
+            return "つながっているサーバーに、このツールがありません。"
+        if problem := self.primary.unfit.get(name, ""):
+            return problem
+        return f"置く先が空いているかを確かめられないため、使えません。{self.api.problem}" if name in PLACING and self.api.problem else ""
 
     def _offered(self) -> dict[str, ToolInfo]:
         names = {row["name"] for row in self.toolbox() if row["on"]}
         return {n: as_offered(t) for n, t in {**self.primary.tools, **STUDIO}.items() if n in names}
 
+    def _tell_limits(self) -> None:
+        """Say which operations cannot be used, and why, before the model starts. Once for each reason."""
+        rows, limits = self.toolbox(), {}
+        for row in rows:
+            if row["enabled"] and not row["usable"] and row["risk"] != READ:
+                limits.setdefault(row["reason"], []).append(row["label"])
+        if not any(row["on"] for row in rows):
+            limits = limits or {"設定で、すべてのツールをオフにしています。": []}
+            if limits.keys() != self._limits.keys():
+                self._notice("warning", "使えるツールがないため、会話だけできます。編集や確認はできません。\n理由: " + "\n".join(limits), "no_tools")
+        else:
+            for reason, labels in limits.items():
+                if reason not in self._limits:
+                    self._notice("warning", f"いまは、次の操作を使えません: {'、'.join(labels)}。\n理由: {reason}", "limits")
+        self._limits = limits
+
     # -- one turn --------------------------------------------------------------------------------
 
     async def _turn(self) -> None:
         try:
-            if self.primary.state == "failed":  # the server may be back by now
-                await self.primary.start()
+            await self._reach()
+            self._tell_limits()
             await self._work()
         except asyncio.CancelledError:
             self._notice("info", "停止しました。", "stopped")
@@ -184,7 +229,9 @@ class Agent:
                     self._update(entry, done=True)
                 elif entry["type"] == "tool" and entry["state"] in ("preparing", "waiting", "running"):
                     unclear = entry["state"] == "running" and entry["risk"] != READ
-                    self._update(entry, state="uncertain" if unclear else "skipped", summary="停止しました。Resolve 側で実行された可能性があります。" if unclear else "実行していません。")
+                    self._update(entry, state="uncertain" if unclear else "skipped", summary=maybe_done("結果を受け取る前に停止しました。") if unclear else "実行していません。")
+                    if unclear and entry["risk"] != VIEW:
+                        self._doubt = entry["title"]
             self._approvals.clear()
             self._repair()
             self._task = None
@@ -207,7 +254,7 @@ class Agent:
             missing = [c for c in message["tool_calls"] if c["id"] not in answered]
             for call in missing:
                 out.append(
-                    {"role": "tool", "tool_call_id": call["id"], "content": json.dumps({"ok": False, "error": "途中で停止したため、実行していないか、結果が不明です。"}, ensure_ascii=False)}
+                    {"role": "tool", "tool_call_id": call["id"], "content": json.dumps({"ok": False, "error": "途中で停止しました。実行していないか、実行済みの可能性があります。"}, ensure_ascii=False)}
                 )
         self.messages = out
 
@@ -215,11 +262,10 @@ class Agent:
         cfg = self._config()
         model = await self.llm.current_model()
         offered = self._offered()
-        if not offered:
-            self._notice("warning", "Resolve に接続していないため、会話だけできます。編集や確認はできません。", "no_tools")
         tools = [definition(t) for t in offered.values()]
         repeated: dict[str, int] = {}
         acted: set[str] = set()
+        held = ""  # why nothing more may be changed in this turn, whatever the model answers next
         for _ in range(cfg.max_steps):
             reply = await self._ask(model, tools)
             calls = reply.tool_calls or text_tool_calls(reply.text, set(offered))
@@ -249,7 +295,7 @@ class Agent:
                 return
             message["tool_calls"] = [{"id": c.id, "type": "function", "function": {"name": c.name, "arguments": _storable(c.arguments)}} for c in calls]
             self.messages.append(message)
-            blocked = ""
+            blocked = held
             pictures: list[dict[str, Any]] = []
             for call in calls:
                 key = f"{call.name}:{call.arguments}"
@@ -257,6 +303,8 @@ class Agent:
                 result, blocked = await self._run_call(call.id, call.name, call.arguments, offered, model, blocked, repeated[key])
                 self.messages.append({"role": "tool", "tool_call_id": call.id, "content": result["text"]})
                 pictures += result["images"]
+                if result.get("unclear"):
+                    held = blocked
                 if result.get("acted"):  # looking again after a change is no repetition
                     acted.add(key)
                     repeated = {k: n for k, n in repeated.items() if k in acted}
@@ -295,7 +343,7 @@ class Agent:
         fixed = estimate_tokens(tools)
         reply = None
         for attempt, share in enumerate((0.62, 0.35)):
-            messages = [{"role": "system", "content": chat_system(self._config().system_prompt)}, *self._fitted(int(limit * share) - fixed)]
+            messages = [{"role": "system", "content": chat_system(self._config().system_prompt, self._limits)}, *self._fitted(int(limit * share) - fixed)]
             self.context_note = {"used": message_tokens(messages) + fixed, "limit": limit}
             self._status()
             try:
@@ -360,8 +408,9 @@ class Agent:
 
         info = offered.get(name)
         if info is None:
-            self._add("tool", call=call_id, name=name, title=label_of(name), risk=READ, state="failed", rows=[], warnings=[], summary="使えないツールです。")
-            return failed(f"「{name}」というツールは使えません。使えるもの: {', '.join(offered)}"), blocked or "使えないツールの指示があった"
+            why = next((row["reason"] for row in self.toolbox() if row["name"] == name), "このアプリにはないツールです。") or "この依頼の途中で使えるようになったため、次の依頼から使えます。"
+            self._add("tool", call=call_id, name=name, title=label_of(name), risk=READ, state="failed", rows=[], warnings=[], summary=f"実行していません。{why}")
+            return failed(f"「{name}」は使えません。{why} 使えるもの: {', '.join(offered) or 'なし'}"), blocked or "使えないツールの指示があった"
         arguments, problem = read_arguments(raw, info.schema)
         risk = risk_of(name, arguments, info)
         about = explain(name, arguments or {}, self.book)
@@ -372,15 +421,14 @@ class Agent:
             return failed(problem), blocked or "引数を読めない操作があった"
         if blocked and changes:
             self._update(entry, state="skipped", summary=f"実行していません（{blocked}ため）。")
-            return failed(f"{blocked}ため、この変更は実行していません。状況を確かめてから、やり直してください。"), blocked
+            return failed(f"{blocked}ため、この変更は実行していません。{_LOOK if blocked == UNSURE else '状況を確かめてから、やり直してください。'}"), blocked
         if times > SAME_CALL_LIMIT:
             self._update(entry, state="skipped", summary="同じ操作の繰り返しのため、実行していません。")
             return failed("同じ操作を繰り返しています。別の方法を考えるか、ユーザーに相談してください。"), blocked or "同じ操作の繰り返しがあった"
 
-        if outdated(name, self.primary.server_version):
-            text = f"つながっている davinci-resolve-mcp は古い版（{self.primary.server_version}）で、リンクしたクリップが予告と違う長さになるため、実行していません。「設定」の「つなぎ直す」を押すか、サーバーを新しい版にしてください。"
-            self._update(entry, state="failed", summary=text)
-            return failed(text), "前の操作を実行できなかった"
+        if problem := await self._not_now(name):
+            self._update(entry, state="failed", summary=problem)
+            return failed(problem), blocked or "前の操作を実行できなかった"
 
         if name in STUDIO:
             shown = await self.studio.explain(name, arguments)
@@ -428,8 +476,11 @@ class Agent:
                 self._update(entry, state="failed", summary=text)
                 return failed(text), "前の操作を実行できなかった"
             self._update(entry, warnings=[*entry["warnings"], unsure])
+        doubt = self._doubt if changes else ""
+        if doubt:
+            self._update(entry, warnings=[f"前の「{doubt}」は、実行済みの可能性があります。同じ変更が二重にならないか、Resolve の画面で確かめてから許可してください。", *entry["warnings"]])
 
-        if needs_approval(name, risk, self._config().approval_mode) or unsure:
+        if needs_approval(name, risk, self._config().approval_mode) or unsure or doubt:
             future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
             self._approvals[entry["id"]] = future
             self._update(entry, state="waiting")
@@ -439,6 +490,8 @@ class Agent:
                 self._update(entry, state="denied", summary="許可しなかったため、実行していません。")
                 return failed("ユーザーが許可しませんでした。別の案を出すか、どうしたいかを尋ねてください。"), "前の操作が許可されなかった"
             self._update(entry, state="preparing")  # the last checks take a moment, and the buttons mean nothing any more
+            if doubt:
+                self._doubt = ""  # a person has looked
 
         started = time.monotonic()
         found = None
@@ -451,6 +504,9 @@ class Agent:
                 self._update(entry, state="preparing", summary="ほかの変更が終わるのを待っています。")
             async with self.api.writing:
                 # Only from here on nobody else in this app can open another timeline.
+                if problem := await self._not_now(name):  # the server may have gone, or be another one, since the question
+                    self._update(entry, state="skipped", summary=problem)
+                    return failed(problem), "前の操作を実行できなかった"
                 if where and (moved := await self._moved(where)):
                     self._update(entry, state="skipped", summary=moved)
                     return failed(moved), "対象のタイムラインが変わった"
@@ -479,7 +535,12 @@ class Agent:
                 found = differences(before, after) if before and after else None
                 if not found and name not in SHOWS:
                     found = None  # colours, names and the like are not compared
-        if not result.ok and "NoneType" in result.error:  # the server stumbled over the nothing that Resolve returned
+        unclear = result.uncertain and risk != READ
+        if unclear and name not in STUDIO:
+            result.error = maybe_done(result.error)
+        elif not result.sent:
+            result.error += "実行していません。"
+        elif not result.ok and "NoneType" in result.error:  # the server stumbled over the nothing that Resolve returned
             result = ToolResult(False, error="Resolve がこの操作を受け付けませんでした。位置がふさがっていないか、トラックや素材があるかを確かめてください。")
         if name in ("edit_playhead", "resolve_get_status", "timeline_get_overview"):
             result.data = in_frames(result.data, await self._open_format())
@@ -493,24 +554,32 @@ class Agent:
         if data not in (None, "", {}, []):
             body["result"] = data
         if found is not None:
-            body["changed"] = found or ["タイムラインに変化はありませんでした"]
+            body["changed"] = found or [NOT_SEEN if unclear else "タイムラインに変化はありませんでした"]
+        if unclear:
+            body["next"] = _LOOK
         text = compact(body, limit, REST.get(name, ""))
         self._finish(entry, result, found, time.monotonic() - started, text)
         if changes or risk == VIEW:
             await self.api.refresh()
         images = self._images_for(model, result)
+        if unclear and changes:
+            self._doubt = entry["title"]
+            return {"text": text, "images": images, "unclear": True}, UNSURE
         return {"text": text, "images": images, "acted": result.ok and risk != READ}, blocked if result.ok else blocked or "前の操作が失敗した"
 
     def _finish(self, entry: dict[str, Any], result: ToolResult, found: list[str] | None, seconds: float, text: str) -> None:
         report = result.data.get("report") if isinstance(result.data, dict) else None
-        state = "done" if result.ok else "uncertain" if result.uncertain else "failed"
+        state = "done" if result.ok else "uncertain" if result.uncertain and entry["risk"] != READ else "failed"
         summary, told = "" if result.ok else result.error, ""
         if not result.ok and result.data is not None and entry["name"] not in STUDIO:  # so these are not the app's own words
-            summary, told = setback(result.data, found, entry["risk"] == READ), error_text(result.data)
+            told = error_text(result.data)
+            summary = summary if state == "uncertain" else setback(result.data, found, entry["risk"] == READ)
         if report is not None:
             summary = f"「{report['timeline']['name']}」を作成し、数値を照合しました。" if report["ok"] else "作成しましたが、予定と違うところがあります。"
         elif result.ok and found is not None and not found:
             summary = "成功と返りましたが、タイムラインに変化はありません。"
+        elif state == "uncertain" and found is not None:
+            summary += "読み直すと、次の所が変わっていました。" if found else NOT_SEEN
         images = [{"mime": i["mime"], "data": i["data"], "label": i.get("label", "")} for i in result.images[:6]]
         self._update(entry, state=state, summary=summary[:600], told=told[:800], changes=found, report=report, images=images, seconds=round(seconds, 1), result=text)
 
@@ -526,6 +595,19 @@ class Agent:
         return parts
 
     # -- what really changed ---------------------------------------------------------------------------
+
+    async def _reach(self) -> None:
+        """Another try for the servers that are not connected: they may be back by now."""
+        if not (self.primary.ready and self.api.connection.ready):
+            await asyncio.gather(self.primary.reach(PATIENCE), self.api.connection.reach(PATIENCE))
+            await self.api.refresh()
+
+    async def _not_now(self, name: str) -> str:
+        """Why this tool cannot be used at this moment, or an empty string. Nothing has been sent then."""
+        if self._unusable(name):
+            await self._reach()
+        problem = self._unusable(name)
+        return f"実行していません。{problem}" if problem else ""
 
     async def _target(self) -> dict[str, Any] | None:
         """Project and timeline that a change would go to."""

@@ -279,20 +279,30 @@ class ResolveApi:
         self.writing = asyncio.Lock()
 
     @property
-    def available(self) -> bool:
-        return self.connection.ready and "run_script" in self.connection.tools
+    def problem(self) -> str:
+        """Why no script can be run in Resolve now, or an empty string."""
+        server = self.connection
+        if not server.ready:
+            return server.problem
+        if "run_script" not in server.tools:
+            return "つながっているサーバーに、Resolve でスクリプトを実行するツール（run_script）がありません。DaVinci Resolve 21.1 以降に付属するサーバーを指定してください。"
+        return server.unfit.get("run_script", "")
 
-    async def run(self, body: str, *, timeout: int = SCRIPT_SECONDS, **args: Any) -> Any:
-        """Run one script. Raises ScriptFailure with a message fit for the screen."""
-        if not self.available:
-            raise ScriptFailure(self.connection.error or "DaVinci Resolve に接続していません。")
+    @property
+    def available(self) -> bool:
+        return not self.problem
+
+    async def run(self, body: str, *, timeout: int = SCRIPT_SECONDS, writes: bool = False, **args: Any) -> Any:
+        """Run one script, once. Raises ScriptFailure with a message fit for the screen. `writes`: it changes the project."""
+        if problem := self.problem:
+            raise ScriptFailure(problem)
         answer = await self.connection.call(
             "run_script", {"script": scripts.compose(body, args), "timeout": min(timeout, 60)}, timeout=timeout + 20
         )
         if not answer.ok:
-            raise ScriptFailure(_readable(answer.error), uncertain=answer.uncertain or "timed out" in answer.error)
+            raise ScriptFailure(_readable(answer.error) if answer.data is not None else answer.error, uncertain=writes and answer.uncertain)
         if not isinstance(answer.data, dict) or "result" not in answer.data:
-            raise ScriptFailure("Resolve から結果が返りませんでした。")
+            raise ScriptFailure("Resolve から結果が返りませんでした。", uncertain=writes)
         return answer.data["result"]
 
     # -- reading ---------------------------------------------------------------------------
@@ -409,13 +419,13 @@ class ResolveApi:
         with tempfile.TemporaryDirectory(prefix="uncheval-") as folder:
             path = Path(folder) / "empty.xml"
             path.write_text(empty_timeline_xml(name, in_file, start_tc), encoding="utf-8")
-            raw = await self.run(
+            raw = await self.write(
                 scripts.BUILD_CREATE, project_id=project_id, name=name, path=path.as_posix(), own=own, stand_in=stand_in_name(name), audio_tracks=audio_tracks
             )
         return {**raw, "actual": format_of_timeline(raw["format"])}
 
     async def write(self, body: str, **args: Any) -> dict[str, Any]:
-        return await self.run(body, **args)
+        return await self.run(body, writes=True, **args)
 
 
 def _readable(error: str) -> str:
@@ -423,6 +433,6 @@ def _readable(error: str) -> str:
         if f"STUDIO:{code}" in error:
             return text
     if "timed out" in error:
-        return "Resolve の処理が時間内に終わりませんでした。途中まで実行された可能性があります。"
+        return "Resolve の処理が時間内に終わりませんでした。"
     lines = [line for line in error.strip().splitlines() if line.strip()]
     return f"Resolve の処理でエラーが起きました: {lines[-1].strip()[:300]}" if lines else "Resolve の処理でエラーが起きました。"

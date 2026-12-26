@@ -102,25 +102,30 @@ export function modelProblem(llm) {
     }), { small: true })] : []);
 }
 
-const STATES = { off: "停止中", connecting: "接続中", ready: "接続済み", failed: "つながりません" };
+const STATES = { off: "停止中", absent: "ありません", connecting: "接続中", ready: "接続済み", failed: "つながりません" };
 
 function resolve(body, signal) {
   const cfg = app.state.config;
   const official = h("input", { type: "text", value: cfg.official_mcp_command, placeholder: cfg.official_mcp_detected || "見つかりません", spellcheck: "false" });
-  const command = h("input", { type: "text", value: cfg.mcp_command, spellcheck: "false" });
+  const command = h("input", { type: "text", value: cfg.mcp_command, placeholder: cfg.mcp_detected || "見つかりません", spellcheck: "false" });
   const args = h("textarea", { rows: 2, spellcheck: "false", value: cfg.mcp_args.join("\n") });
   const env = h("textarea", { rows: 3, spellcheck: "false", value: Object.entries(cfg.mcp_env).map(([k, v]) => `${k}=${v}`).join("\n") });
   const status = h("div", { class: "stack", "aria-live": "polite" });
   const draw = () => {
-    const c = app.state.connections;
-    show(status, [["official", "Resolve に付属のサーバー", "ダイジェストと素材整理、数値の照合に使います。"], ["primary", "編集ツールのサーバー", "チャットでの細かい編集に使います。"]].map(([key, label, use]) =>
-      h("div", { class: "server" }, h("i", { class: `dot ${c[key].state}` }), h("div", {}, h("strong", {}, label), h("small", {}, use), c[key].state === "ready" ? null : c[key].error ? h("p", { class: "caution" }, c[key].error) : null), h("span", {}, c[key].state === "ready" ? `接続済み（ツール ${c[key].tools}）` : STATES[c[key].state]))));
+    show(status, [["official", "Resolve に付属のサーバー", "素材とタイムラインの読み取り、新しいタイムラインの作成に使います。"], ["primary", "編集ツールのサーバー（davinci-resolve-mcp）", "チャットでの細かい編集に使います。なくても、ほかの機能は使えます。"]].map(([key, label, use]) => {
+      const { state, error, tools, unfit } = app.state.connections[key];
+      const ready = state === "ready";
+      return h("div", { class: "server" }, h("i", { class: `dot ${state}` }),
+        h("div", {}, h("strong", {}, label), h("small", {}, use), !ready && error ? h("p", { class: "caution" }, error) : null, ready && unfit ? h("p", { class: "caution" }, "このアプリの想定と合わない操作は、使えなくしています。理由は、「チャット」の「モデルに渡すツール」に出ます。") : null),
+        h("span", {}, ready ? `接続済み（ツール ${tools}${unfit ? `、うち ${unfit} は使えません` : ""}）` : STATES[state]));
+    }));
   };
   show(body, h("h1", {}, "Resolve との接続"), h("p", { class: "lead" }, "DaVinci Resolve Studio 21.1 以降を起動しておきます。環境設定の「外部スクリプトに使用」は「ローカル」にしてください。"), status,
     h("div", { class: "row" }, button("つなぎ直す", (event) => doing(event.currentTarget, () => post("/api/reconnect")))),
     folded("サーバーの場所",
       field("Resolve に付属のサーバー", official, "空欄なら、自動で見つけた場所を使います。"),
-      field("編集ツールのサーバー", command), field("引数（1行に1つ）", args), field("環境変数（1行に1つ、名前=値）", env),
+      field("編集ツールのサーバー", command, "空欄なら、隣のフォルダーの davinci-resolve-mcp を使います。"),
+      field("引数（1行に1つ）", args, "場所を指定したときだけ使います。"), field("環境変数（1行に1つ、名前=値）", env, "Resolve の場所を示すもの（RESOLVE_SCRIPT_API など）は、自動で付けます。"),
       h("div", { class: "row" }, button("保存してつなぎ直す", (event) => doing(event.currentTarget, async () => {
         const vars = Object.fromEntries(lines(env.value).map((t) => [t.slice(0, t.indexOf("=")).trim(), t.slice(t.indexOf("=") + 1).trim()]).filter(([k]) => k));
         await saveConfig({ official_mcp_command: official.value.trim(), mcp_command: command.value.trim(), mcp_args: lines(args.value), mcp_env: vars });
@@ -130,7 +135,7 @@ function resolve(body, signal) {
   draw();
 }
 
-function chat(body) {
+function chat(body, signal) {
   const cfg = app.state.config;
   let mode = cfg.approval_mode;
   // The same rule as needs_approval() in tool_policy.py.
@@ -146,29 +151,32 @@ function chat(body) {
 
   async function drawTools() {
     try {
-      const { tools: list } = await get("/api/tools");
+      const { tools: list } = await get("/api/tools", { signal });
+      const open = [...tools.querySelectorAll("details[open]")].map((group) => group.dataset.risk);
       redraw(tools, list.length ? RISKS.map(([risk, label]) => {
         const rows = list.filter((t) => t.risk === risk);
         if (!rows.length) return null;
-        const group = folded(`${label}　${rows.filter((t) => t.enabled).length} / ${rows.length}`, rows.map((t) => check(t.label, t.enabled, (on) => toggle(t, on), t.reason || t.description)));
+        const group = folded(`${label}　${rows.filter((t) => t.on).length} / ${rows.length}`, rows.map((t) => {
+          const row = check(t.label, t.on, (on) => toggle(t, on), t.reason || t.description);
+          row.box.disabled = !t.usable; // the server is not there, or does it in another way than this app expects
+          return row;
+        }));
         group.dataset.risk = risk;
+        group.open = open.includes(risk);
         return group;
-      }) : h("p", { class: "quiet" }, "Resolve につながると、ここに出ます。"));
+      }) : null);
     } catch (error) {
-      show(tools, notice("error", error.message));
+      if (!signal.aborted) show(tools, notice("error", error.message));
     }
   }
   async function toggle(tool, on) {
     const { disabled_tools: off, enabled_tools: extra } = app.state.config;
-    const open = tools.querySelector(`[data-risk="${tool.risk}"]`)?.open;
     try {
       await saveConfig({ disabled_tools: on ? off.filter((n) => n !== tool.name) : [...new Set([...off, tool.name])], enabled_tools: on ? [...new Set([...extra, tool.name])] : extra.filter((n) => n !== tool.name) });
     } catch (error) {
       toast(error.message, { kind: "error" });
     }
     await drawTools();
-    const again = tools.querySelector(`[data-risk="${tool.risk}"]`);
-    if (again) again.open = open;
   }
 
   show(body, h("h1", {}, "チャット"),
@@ -181,6 +189,7 @@ function chat(body) {
       toast("保存しました。", { kind: "ok" });
     }), { kind: "primary" })),
     h("h2", {}, "モデルに渡すツール"), field("範囲", profile, "少ないほど、小さなモデルでも選び間違えにくくなります。"), tools);
+  listen("connections", drawTools, signal);
   drawTools();
 }
 

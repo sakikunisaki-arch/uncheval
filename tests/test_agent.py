@@ -322,14 +322,10 @@ class InterruptionTest(AgentCase):
 
     async def test_without_resolve_only_talking_works(self):
         self.studio(["こんにちは。"])
-        self.connection.state = "failed"
-
-        async def start():
-            return False
-
-        self.connection.start = start
+        self.connection.state, self.connection.error = "failed", "起動直後に終了しました。"
         await self.say("やあ")
-        self.assertEqual(self.entries("notice")[0]["code"], "no_tools")
+        self.assertEqual([n["code"] for n in self.entries("notice")], ["no_tools"])
+        self.assertIn("起動直後に終了しました。", self.entries("notice")[0]["text"])
         self.assertNotIn("tools", self.fake.requests[0])
 
 

@@ -13,10 +13,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from uncheval.contract import NEIGHBOURS, signature, unfit, written
 from uncheval.llm import estimate_tokens
 from uncheval.mcp_bridge import ToolInfo
 from uncheval.studio_tools import TOOLS as STUDIO
-from uncheval.tool_policy import COMPACT, KNOWN, as_offered, definition, simplify
+from uncheval.tool_policy import COMPACT, KNOWN, as_offered, definition
 
 from . import test_changes, test_placing
 from .fakes.tools import DEFINITIONS
@@ -78,21 +79,17 @@ class SiblingMeanwhileTest(Through, test_placing.MeanwhileTest):
     pass
 
 
-def takes(schema) -> dict[str, tuple]:
-    """The arguments of a tool: what kind each one is, and whether it has to be there."""
-    plain = simplify(schema)
-    return {key: (part.get("type"), part.get("enum"), key in plain.get("required", [])) for key, part in plain["properties"].items()}
-
-
 @next_to_this
 class ToolListTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tools = {tool.name: ToolInfo(tool.name, tool.description.strip(), tool.input_schema) for tool in asyncio.run(server().mcp.list_tools())}
 
-    def test_the_stand_in_takes_what_the_server_takes(self):
-        for name, info in DEFINITIONS.items():
+    def test_the_table_and_the_stand_in_take_what_the_server_takes(self):
+        self.assertEqual((set(self.tools), set(DEFINITIONS)), (set(NEIGHBOURS), set(NEIGHBOURS)))
+        for name, info in self.tools.items():
             with self.subTest(name):
-                self.assertEqual(takes(info.schema), takes(self.tools[name].schema))
+                self.assertEqual((written(NEIGHBOURS[name]), signature(DEFINITIONS[name].schema)), (signature(info.schema),) * 2)
+        self.assertEqual(unfit(self.tools, "0.2.0"), {})
 
     def test_every_tool_is_classified(self):
         self.assertEqual([name for name in self.tools if name not in KNOWN], [])

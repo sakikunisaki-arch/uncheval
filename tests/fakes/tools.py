@@ -24,13 +24,21 @@ def _schema(kind: str) -> dict[str, Any]:
     return {"items": {"type": "string"}, "type": "array"} if kind == "strings" else {"type": kind}
 
 
+def _argument(text: str) -> dict[str, Any]:
+    """One that may be left out: "integer=1" has a value of its own then, "integer" has none."""
+    kind, given, default = text.partition("=")
+    if not given:
+        return {"anyOf": [_schema(kind), {"type": "null"}], "default": None}
+    return {**_schema(kind), "default": json.loads(default) if kind in ("integer", "number", "boolean") else default}
+
+
 def _tool(name: str, about: str, args: dict[str, str]) -> ToolInfo:
-    """Written out the way MCP servers send it. A name with a question mark may be left out, and a note can follow the kind."""
+    """Written out the way MCP servers send it. A name with a question mark may be left out, and a note can follow after " -- "."""
     properties, required, notes = {}, [], []
     for key, text in args.items():
-        kind, _, note = text.partition(" ")
+        kind, _, note = text.partition(" -- ")
         plain = key.rstrip("?")
-        properties[plain] = _schema(kind) if plain == key or kind == "boolean" else {"anyOf": [_schema(kind), {"type": "null"}], "default": None}
+        properties[plain] = _schema(kind) if plain == key else _argument(kind)
         required += [plain] if plain == key else []
         notes += [f"    {plain}: {note}"] if note else []
     return ToolInfo(name, "\n".join([about, *(["", "Args:", *notes] if notes else [])]), {"type": "object", "properties": properties, "required": required})

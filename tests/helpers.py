@@ -7,7 +7,9 @@ import os
 import shutil
 import tempfile
 import unittest
+from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import httpx
 
@@ -29,19 +31,23 @@ PROGRAMME, INTERVIEW = "島の灯台_PGM.mxf", "職人インタビュー_A.mov"
 
 
 class HomeCase(unittest.TestCase):
-    """Settings, jobs and logs go to a temporary folder. The user's own are never touched."""
+    """Settings, jobs and logs go to a temporary folder. The user's own are never touched.
+
+    Nor is a real MCP server found, neither next to this app nor in DaVinci Resolve: `self.beside`
+    and `self.programs` take the places of these folders, and are empty.
+    """
 
     def setUp(self) -> None:
         self.home = tempfile.mkdtemp(prefix="uncheval-test-")
-        self._old = os.environ.get("UNCHEVAL_HOME")
-        os.environ["UNCHEVAL_HOME"] = self.home
-
-    def tearDown(self) -> None:
-        if self._old is None:
-            os.environ.pop("UNCHEVAL_HOME", None)
-        else:
-            os.environ["UNCHEVAL_HOME"] = self._old
-        shutil.rmtree(self.home, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+        self.beside, self.programs = Path(self.home, "beside"), Path(self.home, "programs")
+        for patch in (
+            mock.patch.dict(os.environ, {"UNCHEVAL_HOME": self.home}),
+            mock.patch("uncheval.config.beside", lambda: self.beside),
+            mock.patch("uncheval.config._programs", lambda: [self.programs]),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
 
 
 def broadcast_timeline(resolve, name="放送", clip="島の灯台_PGM.mxf", count=6, length=60, interlaced=True):
@@ -60,13 +66,15 @@ def broadcast_timeline(resolve, name="放送", clip="島の灯台_PGM.mxf", coun
 class StudioCase(HomeCase, unittest.IsolatedAsyncioTestCase):
     """All parts wired together as in the app, without processes or network."""
 
-    def studio(self, replies: list[Any] | None = None, *, fps: str = "24", size: tuple[int, int] = (3840, 2160), **llm: Any) -> None:
+    def studio(self, replies: list[Any] | None = None, *, fps: str = "24", size: tuple[int, int] = (3840, 2160), apart: bool = False, **llm: Any) -> None:
+        """One connection does everything, or, `apart`, one runs the scripts (`self.official`) and the other one has the chat's tools."""
         self.config = AppConfig(llm_base_url="http://127.0.0.1:1/v1")
         self.resolve = demo(fps, size)
-        self.connection = FakeConnection(self.resolve, sibling_tools(self.resolve))
+        self.connection = FakeConnection(None if apart else self.resolve, sibling_tools(self.resolve))
+        self.official = FakeConnection(self.resolve) if apart else self.connection
         self.fake = FakeLLM(replies, **llm)
         self.llm = LLMClient(lambda: self.config, httpx.ASGITransport(app=self.fake.app))
-        self.hub, self.api = EventHub(), ResolveApi(self.connection)
+        self.hub, self.api = EventHub(), ResolveApi(self.official)
         self.jobs = Jobs(self.api, self.llm, self.hub)
         self.agent = Agent(lambda: self.config, self.llm, self.connection, self.api, self.hub)
         self.addCleanup(setattr, chat, "SETTLE", chat.SETTLE)

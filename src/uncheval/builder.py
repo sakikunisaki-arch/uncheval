@@ -51,11 +51,14 @@ class Options:
 
 
 class BuildError(Exception):
-    """The build stopped. `timeline` says what was already created, so it can be removed."""
+    """The build stopped. `timeline` says what was already created, so it can be removed.
 
-    def __init__(self, message: str, timeline: dict[str, str] | None = None) -> None:
+    `uncertain` as in ScriptFailure: the last change was sent, and nobody knows whether it happened.
+    """
+
+    def __init__(self, message: str, timeline: dict[str, str] | None = None, *, uncertain: bool = False) -> None:
         super().__init__(message)
-        self.timeline = timeline
+        self.timeline, self.uncertain = timeline, uncertain
 
 
 def lay_out(cuts: list[Any], clip: Clip, fmt: Format, start_tc: str) -> list[Place]:
@@ -200,7 +203,9 @@ async def _build(
             raise BuildError(str(exc)) from exc
         progress("作成されたかどうかを確かめています")
         left, sure = await _left_over(api, project_id, options.name, before)
-        raise BuildError(str(exc) if sure else f"{exc}\nResolve のタイムラインの一覧に「{options.name}」で始まる名前のものが作られていないか、確認してください。", left) from exc
+        if not sure:
+            raise BuildError(f"{exc}\nタイムラインの一覧に「{options.name}」で始まる名前のものが作られていないか、確認してください。", uncertain=True) from exc
+        raise BuildError(f"{exc.reason}{'空のタイムラインを作った所で止まっています。' if left else 'タイムラインは作成されていません。'}", left) from exc
     timeline = {"id": made["id"], "name": made["name"]}
     created(timeline)
     own = {"project_id": project_id, "timeline_id": made["id"], "name": made["name"]}
@@ -267,7 +272,7 @@ async def _build(
         report["ok"] = all(c["ok"] for c in report["checks"]) and all(c["ok"] for c in report["cuts"])
         return {**report, "timeline": {**timeline, "format": fmt.label}}
     except ScriptFailure as exc:
-        raise BuildError(str(exc), timeline) from exc
+        raise BuildError(str(exc), timeline, uncertain=exc.uncertain) from exc
 
 
 async def _fill(

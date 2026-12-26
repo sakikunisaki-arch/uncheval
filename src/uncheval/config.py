@@ -12,7 +12,7 @@ import re
 import sys
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -30,6 +30,20 @@ def data_dir() -> Path:
 
 def config_file() -> Path:
     return data_dir() / "config.json"
+
+
+#: The tool server that the chat uses for changes on a timeline. The app works without it.
+NEIGHBOUR = "davinci-resolve-mcp"
+
+
+@dataclass(frozen=True)
+class Program:
+    """How to start an MCP server. Without a command there is none, and `missing` says why."""
+
+    command: str = ""
+    args: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    missing: str = ""
 
 
 def detect_default_resolve_env() -> dict[str, str]:
@@ -53,11 +67,20 @@ def _programs() -> list[Path]:
     return [Path(os.environ.get(name, "")) / "Blackmagic Design" / "DaVinci Resolve" for name in ("ProgramW6432", "ProgramFiles")]
 
 
-def detect_default_mcp_command() -> tuple[str, list[str]]:
-    """Locate the sibling davinci-resolve-mcp server, whose tools the chat uses."""
-    sibling = Path(__file__).resolve().parents[2].parent / "davinci-resolve-mcp"
-    python = sibling / (".venv/Scripts/python.exe" if sys.platform == "win32" else ".venv/bin/python")
-    return (str(python) if python.exists() else sys.executable), ["-m", "davinci_resolve_mcp"]
+def beside() -> Path:
+    """The folder that this app's own folder is in."""
+    return Path(__file__).resolve().parents[2].parent
+
+
+def find_neighbour() -> Program:
+    """davinci-resolve-mcp in the folder next to this app, with the Python of its own environment."""
+    folder = beside() / NEIGHBOUR
+    python = folder / (".venv/Scripts/python.exe" if sys.platform == "win32" else ".venv/bin/python")
+    if python.is_file():
+        return Program(str(python), ["-m", "davinci_resolve_mcp"])
+    if folder.is_dir():
+        return Program(missing=f"隣の {NEIGHBOUR} は、まだ使えるようになっていません（.venv がありません）。")
+    return Program(missing=f"隣のフォルダーに {NEIGHBOUR} がありません。")
 
 
 def detect_official_mcp_command() -> str:
@@ -94,9 +117,11 @@ class AppConfig(BaseModel):
     #: Turned on by the user although they are off by default.
     enabled_tools: list[str] = Field(default_factory=list)
 
-    mcp_command: str = Field(default_factory=lambda: detect_default_mcp_command()[0])
-    mcp_args: list[str] = Field(default_factory=lambda: detect_default_mcp_command()[1])
-    mcp_env: dict[str, str] = Field(default_factory=detect_default_resolve_env)
+    #: '' = look for davinci-resolve-mcp next to this app, each time a connection is made. Then `mcp_args` mean nothing.
+    mcp_command: str = ""
+    mcp_args: list[str] = Field(default_factory=list)
+    #: On top of detect_default_resolve_env().
+    mcp_env: dict[str, str] = Field(default_factory=dict)
     #: '' = find the server that comes with DaVinci Resolve.
     official_mcp_command: str = ""
     official_mcp_args: list[str] = Field(default_factory=list)
@@ -112,9 +137,17 @@ class AppConfig(BaseModel):
     def llm_is_local(self) -> bool:
         return is_private_host(self.llm_base_url)
 
-    @property
-    def official_command(self) -> str:
-        return self.official_mcp_command.strip() or detect_official_mcp_command()
+    def official_program(self) -> Program:
+        """Resolve's own server, which runs scripts."""
+        if command := self.official_mcp_command.strip() or detect_official_mcp_command():
+            return Program(command, self.official_mcp_args)
+        return Program(missing="DaVinci Resolve 21.1 以降に付属する MCP サーバーが見つかりません。ダイジェスト作成と素材整理には、これが必要です。")
+
+    def tools_program(self) -> Program:
+        """The tool server of the chat."""
+        command = self.mcp_command.strip()
+        program = Program(command, self.mcp_args) if command else find_neighbour()
+        return replace(program, env={**detect_default_resolve_env(), **self.mcp_env}) if program.command else program
 
     def public_dict(self) -> dict[str, Any]:
         """Settings for the screen. Secrets are reported as set / not set, never as values."""
@@ -124,10 +157,11 @@ class AppConfig(BaseModel):
         data["mcp_env"] = {k: ("••••" if _SECRET_NAME.search(k) and v else v) for k, v in self.mcp_env.items()}
         data["llm_is_local"] = self.llm_is_local
         data["official_mcp_detected"] = detect_official_mcp_command()
+        data["mcp_detected"] = find_neighbour().command
         return {k: v for k, v in data.items() if k in type(self).model_fields or k in _EXTRA_PUBLIC}
 
 
-_EXTRA_PUBLIC = {"llm_api_key_set", "llm_is_local", "official_mcp_detected"}
+_EXTRA_PUBLIC = {"llm_api_key_set", "llm_is_local", "official_mcp_detected", "mcp_detected"}
 
 
 def is_private_host(url: str) -> bool:

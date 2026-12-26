@@ -2,7 +2,7 @@
 // and the timeline above is read back afterwards.
 
 import { report } from "./build.js";
-import { ask, button, doing, failed, h, icon, markdown, openDialog, redraw, show } from "./dom.js";
+import { ask, button, doing, failed, h, icon, markdown, notice, openDialog, redraw, show } from "./dom.js";
 import { app, get, listen, post } from "./store.js";
 import { duration, length, tc } from "./time.js";
 
@@ -85,7 +85,8 @@ export function chatPage(root, signal) {
       const empty = !entry.text && !entry.thinking;
       return h("div", { class: "entry assistant", hidden: empty && entry.done }, thinking, entry.text ? h("div", { class: "prose" }, markdown(entry.text)) : null, empty ? h("p", { class: "quiet" }, h("i", { class: "spinner small" }), " 答えを待っています") : null);
     }
-    if (entry.type === "notice") return h("div", { class: `entry note ${entry.level}`, role: entry.level === "error" ? "alert" : undefined }, icon("warn"), h("p", {}, entry.text), ["offline", "auth", "choose", "not_loaded", "not_found", "external"].includes(entry.code) ? h("a", { class: "btn small", href: "#/settings/model" }, "モデルの設定") : null);
+    if (entry.type === "notice") return h("div", { class: `entry note ${entry.level}`, role: entry.level === "error" ? "alert" : undefined }, icon("warn"), h("p", {}, entry.text), ["offline", "auth", "choose", "not_loaded", "not_found", "external"].includes(entry.code) ? h("a", { class: "btn small", href: "#/settings/model" }, "モデルの設定") : null,
+      ["limits", "no_tools"].includes(entry.code) ? h("a", { class: "btn small", href: "#/settings/resolve" }, "接続の設定") : null);
     return tool(entry);
   }
 
@@ -121,13 +122,20 @@ export function chatPage(root, signal) {
       raw);
   }
 
+  const limits = h("div");
+  /** Before the first message: what the chat cannot do without its tool server. Later the answers say it. */
+  function drawLimits() {
+    const { state, error, unfit } = app.state.connections.primary;
+    const text = state === "absent" || state === "failed" ? `クリップの配置、移動、トリム、削除などの細かい編集は、いまは使えません。${error}` : unfit ? `サーバーと合わないため、使えない編集操作が ${unfit} つあります。` : "";
+    show(limits, text ? notice("warn", text, [h("a", { class: "btn small", href: "#/settings/resolve" }, "接続の設定")]) : null);
+  }
   function drawLog() {
     items.clear();
     const { entries } = app.state.chat;
     log.replaceChildren();
     if (!entries.length) {
       log.append(h("div", { class: "empty chat-empty" }, h("h1", {}, "開いているタイムラインを、言葉で編集します"), h("p", {}, "変更の前に内容を確認できます。決まった手順の作業は、「ダイジェスト」と「素材整理」の方が確実です。"),
-        h("div", { class: "examples" }, EXAMPLES.map((text) => h("button", { type: "button", class: "example", onclick: () => ((input.value = text), grow(), input.focus()) }, text)))));
+        h("div", { class: "examples" }, EXAMPLES.map((text) => h("button", { type: "button", class: "example", onclick: () => ((input.value = text), grow(), input.focus()) }, text))), limits));
       return;
     }
     for (const entry of entries) draw(entry);
@@ -185,19 +193,21 @@ export function chatPage(root, signal) {
     draw(entry);
     if (entry.type !== "tool") return;
     point();
-    if (entry.changes?.length && entry.state === "done") loadTimeline();
+    if (entry.changes?.length && ["done", "uncertain"].includes(entry.state)) loadTimeline();
   }, signal);
   listen("chat_reset", drawLog, signal);
+  listen("connections", drawLimits, signal);
   listen("chat_status", () => {
     drawBar();
     if (!app.state.chat.running) loadTimeline();
   }, signal);
   listen("llm", drawBar, signal);
-  listen("state", () => (drawLog(), drawBar(), loadTimeline()), signal);
+  listen("state", () => (drawLimits(), drawLog(), drawBar(), loadTimeline()), signal);
   listen("resolve", () => {
     const now = app.state.resolve.state?.timeline;
     if (!now || shown !== `${now.id}:${now.start}:${now.end}`) loadTimeline();
   }, signal);
+  drawLimits();
   drawLog();
   drawBar();
   show(timeline, h("p", { class: "quiet" }, "タイムラインを読んでいます。"));

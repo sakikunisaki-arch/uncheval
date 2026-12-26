@@ -17,6 +17,13 @@ from mcp.server.mcpserver import MCPServer  # noqa: E402
 server = MCPServer("chaos", version="1")
 
 
+def note(name: str) -> None:
+    """Leaves a trace of the work, so that a test can count how often it was done."""
+    if path := os.environ.get("CHAOS_DIARY"):
+        with open(path, "a", encoding="ascii") as diary:
+            diary.write(f"{name}\n")
+
+
 @server.tool()
 def pid() -> dict:
     """Process id."""
@@ -38,6 +45,7 @@ def refuse(name: str) -> dict:
 @server.tool()
 def hang() -> dict:
     """Never returns."""
+    note("hang")
     time.sleep(3600)
     return {}
 
@@ -45,6 +53,7 @@ def hang() -> dict:
 @server.tool()
 def die() -> dict:
     """Ends the server process."""
+    note("die")
     os._exit(3)
 
 

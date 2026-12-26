@@ -1,7 +1,7 @@
 """What a tool may do without asking, how a call is explained, and what the model gets to see.
 
-Risk is decided from a list of known tools. A tool that is not on the list needs approval:
-the first version did the opposite and ran everything it did not know.
+Risk is decided from a list of known tools. One that is not on the list counts as dangerous, unless
+its server says that it only reads. Whether it can be used at all is decided in contract.py.
 """
 
 from __future__ import annotations
@@ -344,7 +344,7 @@ def simplify(schema: dict[str, Any], root: dict[str, Any] | None = None, depth: 
         out["additionalProperties"] = simplify(out["additionalProperties"], root, depth + 1)
     if schema.get("default") not in (None, "", [], {}):
         out["default"] = schema["default"]
-    if "properties" in schema:
+    if isinstance(schema.get("properties"), dict):
         out["type"] = "object"
         out["properties"] = {k: simplify(v, root, depth + 1) for k, v in schema["properties"].items()}
     if "items" in schema:

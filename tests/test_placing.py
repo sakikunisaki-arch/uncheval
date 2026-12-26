@@ -333,7 +333,7 @@ class UnseenTest(PlacingCase):
         rows = {row["name"]: row for row in self.agent.toolbox()}
         for name, args in tools:
             self.assertEqual((rows[name]["on"], rows[name]["enabled"], "確かめられない" in rows[name]["reason"]), (False, True, True))
-            await self.refused(name, args, "使えない")
+            await self.refused(name, args, "確かめられない")
         self.assertTrue(rows["edit_trim_clip"]["on"], "other changes are asked for, with a warning")
         self.connection.handlers["run_script"] = reading
         self.assertTrue(all(row["on"] for row in self.agent.toolbox() if row["name"] in dict(tools)))
@@ -478,7 +478,7 @@ class MeanwhileTest(PlacingCase):
         def other_points():
             self.source(PROGRAMME).SetMarkInOut(100, 200)
 
-        both = [(locked, "変わった"), (another, "変わったため"), (another_project, "変わったため"), (gone, "確かめられなくなった"), (unreadable, "確かめられなくなった"), (without_rate, "変わった")]
+        both = [(locked, "変わった"), (another, "変わったため"), (another_project, "変わったため"), (gone, "確かめられない"), (unreadable, "確かめられなくなった"), (without_rate, "変わった")]
         only = {"edit_add_clips": [(other_points, "変わった")], "edit_move_clip": [(longer, "変わった"), (deleted, "変わった")]}
         for name, more in only.items():
             for meanwhile, words in (*both, *more):

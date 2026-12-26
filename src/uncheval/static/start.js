@@ -15,8 +15,8 @@ const drafts = {}; // what was chosen and typed, until the work starts: a look a
 export function connectionProblem() {
   const { connections, resolve } = app.state;
   const official = connections.official;
-  if (official.state === "connecting" || (official.state === "off" && official.command)) return { text: "Resolve につないでいます。", wait: true };
-  if (official.state !== "ready") return { text: official.error || "Resolve につながりません。", help: official.command ? ["DaVinci Resolve Studio を起動してください。", "環境設定 →「システム」→「一般」の「外部スクリプトに使用」を「ローカル」にしてください。"] : [] };
+  if (["connecting", "off"].includes(official.state)) return { text: "Resolve につないでいます。", wait: true };
+  if (official.state !== "ready") return { text: official.error || "Resolve につながりません。", help: official.state === "failed" ? ["DaVinci Resolve Studio を起動してください。", "環境設定 →「システム」→「一般」の「外部スクリプトに使用」を「ローカル」にしてください。"] : [] };
   if (resolve.error) return { text: resolve.error, help: ["DaVinci Resolve Studio が起動しているか、確認画面が開いたままになっていないかを見てください。"] };
   if (!resolve.state) return { text: "Resolve の状態を読んでいます。", wait: true };
   if (!resolve.state.project) return { text: "Resolve でプロジェクトを開いてください。", help: [] };

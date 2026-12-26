@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .agent import Agent, ChatError
 from .config import AppConfig, data_dir, load_config, patched, save_config
+from .contract import unfit
 from .events import EventHub
 from .jobs import JobError, Jobs
 from .llm import LLMClient, LLMError
@@ -63,35 +64,36 @@ class Studio:
         self.jobs = Jobs(self.api, self.llm, self.hub)
 
     def _connections(self) -> tuple[MCPConnection, MCPConnection]:
-        """Resolve's own server (scripts) and the tool server of the chat. They may be the same."""
+        """Resolve's own server (scripts) and the tool server of the chat. They may be the same, and each may be missing."""
         cfg = self.config
-        shared = {"gate": self._gate, "on_change": self._connection_changed}
-        official = MCPConnection("resolve", cfg.official_command, cfg.official_mcp_args, **shared)
-        if (cfg.mcp_command, cfg.mcp_args) == (cfg.official_command, cfg.official_mcp_args):
+        shared: dict[str, Any] = {"check": unfit, "gate": self._gate, "on_change": self._connection_changed}
+        official = MCPConnection("resolve", cfg.official_program, **shared)
+        one, other = cfg.official_program(), cfg.tools_program()
+        if one.command and (one.command, one.args) == (other.command, other.args):
             return official, official
-        return official, MCPConnection("tools", cfg.mcp_command, cfg.mcp_args, cfg.mcp_env, **shared)
+        return official, MCPConnection("tools", cfg.tools_program, **shared)
 
     def _connection_changed(self) -> None:
         self.hub.publish("connections", connections=self.connections())
 
     def connections(self) -> dict[str, Any]:
         def row(connection: MCPConnection) -> dict[str, Any]:
-            return {"state": connection.state, "error": connection.error, "tools": len(connection.tools), "name": connection.server_name, "command": connection.command}
+            return {
+                "state": connection.state, "error": connection.error, "tools": len(connection.tools), "unfit": len(connection.unfit),
+                "name": connection.server_name, "command": connection.program.command,
+            }  # fmt: skip
 
-        official = row(self.official)
-        if not self.official.command:
-            official["error"] = "DaVinci Resolve 21.1 以降に付属する MCP サーバーが見つかりません。ダイジェスト作成と素材整理には、これが必要です。"
-        return {"official": official, "primary": row(self.primary)}
+        return {"official": row(self.official), "primary": row(self.primary)}
 
     async def connect(self, *, everything: bool = True) -> None:
         """Connect in the background, so that the window is usable at once."""
         if self._connecting and not self._connecting.done():
             return
         wanted = {id(c): c for c in (self.official, self.primary) if everything or not c.ready}
-        self._connecting = asyncio.create_task(self._connect(list(wanted.values())))
+        self._connecting = asyncio.create_task(self._connect(list(wanted.values()), again=everything))
 
-    async def _connect(self, wanted: list[MCPConnection]) -> None:
-        await asyncio.gather(*(c.start() for c in wanted))
+    async def _connect(self, wanted: list[MCPConnection], *, again: bool) -> None:
+        await asyncio.gather(*(c.start(again=again) for c in wanted))
         await self.api.refresh()
 
     async def close(self) -> None:
@@ -107,6 +109,9 @@ class Studio:
         save_config(new)
         connection = ("mcp_command", "mcp_args", "mcp_env", "official_mcp_command", "official_mcp_args")
         if any(getattr(old, k) != getattr(new, k) for k in connection):
+            if self._connecting:  # to what was set before
+                self._connecting.cancel()
+                self._connecting = None
             await asyncio.gather(self.official.stop(), self.primary.stop(), return_exceptions=True)
             self.official, self.primary = self._connections()
             self.api.connection, self.agent.primary = self.official, self.primary

@@ -37,7 +37,7 @@ PICTURES_PER_QUESTION = 6
 PICTURES_PER_RUN = 96
 #: What every stored job has. A file without them is damaged or from another version.
 JOB_FIELDS = {"id", "kind", "title", "created", "updated", "state", "project", "clip", "clip_raw", "params", "format", "start_tc", "name", "lines", "warnings", "build", "leftovers"}
-CLOSED_WHILE_BUILDING = "タイムラインの作成中に終了しました。Resolve に作りかけが残っていないか確認してください。"
+CLOSED_WHILE_BUILDING = "タイムラインの作成中に終了しました。途中まで実行済みの可能性があります。Resolve に作りかけが残っていないか確認してください。"
 NOT_LOOKED = "画は確認していません。発話だけで判定しています（発話のない区間は「要確認」に入れています）。"
 
 

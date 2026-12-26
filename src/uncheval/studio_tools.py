@@ -101,7 +101,7 @@ class StudioTools:
             return ToolResult(False, error=str(exc), uncertain=exc.uncertain)
         except builder.BuildError as exc:
             left = f" 作りかけのタイムライン「{exc.timeline['name']}」が残っています。" if exc.timeline else ""
-            return ToolResult(False, error=f"{exc}{left}")
+            return ToolResult(False, error=f"{exc}{left}", uncertain=exc.uncertain)
         except ValueError as exc:
             return ToolResult(False, error=str(exc))
 
