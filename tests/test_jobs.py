@@ -1,0 +1,597 @@
+import asyncio
+import csv
+import io
+import json
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from resolve_ai_studio import resolve_scripts as scripts
+from resolve_ai_studio.jobs import JobError, Jobs, JobStore
+from resolve_ai_studio.mcp_bridge import ToolResult
+from resolve_ai_studio.resolve_api import ScriptFailure
+from resolve_ai_studio.timecode import Rate, tc_to_frames
+
+from .fakes.llm_server import answer_by_rule
+from .helpers import INTERVIEW, PROGRAMME, StudioCase
+
+SILENT = "映像のみ_50p.mov"  # no transcript
+
+
+class DigestTest(StudioCase):
+    async def test_from_reading_to_a_measured_timeline(self):
+        self.studio()
+        view = await self.finished_job("digest", seconds=30)
+        self.assertEqual((view["state"], view["error"], view["plan"]["difference"]), ("ready", None, 0))
+        self.assertEqual(view["plan"]["cuts"][0]["role"], "導入")
+        shown = await self.jobs.preview(view["id"])
+        self.assertEqual(shown["errors"], [])
+        done = await self.jobs.build(view["id"], shown["ticket"])
+        self.assertEqual((done["build"]["ok"], done["build"]["outdated"], len(self.resolve.open.timelines)), (True, False, 2))
+        self.jobs.edit_plan(view["id"], [{"id": c["id"]} for c in view["plan"]["cuts"][1:]])
+        self.assertTrue(self.jobs.view(view["id"])["build"]["outdated"], "the plan has changed since")
+        after = await self.jobs.discard(view["id"], done["build"]["timeline"]["id"])
+        self.assertEqual((after["build"], [t.name for t in self.resolve.open.timelines]), (None, ["本編_納品版"]))
+        self.assertEqual(self.resolve.open.current.name, "本編_納品版", "the timeline that was open before is open again")
+
+    async def test_nothing_is_built_that_was_not_shown(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        shown = await self.jobs.preview(view["id"])
+        cuts = view["plan"]["cuts"]
+        self.jobs.edit_plan(view["id"], [{"id": c["id"]} for c in reversed(cuts)])
+        with self.assertRaisesRegex(JobError, "内容が変わりました"):
+            await self.jobs.build(view["id"], shown["ticket"])
+        self.assertEqual(len(self.resolve.open.timelines), 1)
+
+    async def test_the_model_sees_only_parts_that_fit(self):
+        self.studio(context=6000)
+        view = await self.finished_job("digest")
+        self.assertEqual((view["state"], view["error"]), ("ready", None))
+        self.assertGreater(len(self.fake.requests), 2)
+
+    async def test_without_a_model_the_work_goes_on_by_hand(self):
+        self.studio(loaded=False)
+        view = await self.finished_job("digest")
+        self.assertEqual((view["state"], view["error"]["code"]), ("ready", "choose"))
+        self.assertGreater(len(view["lines"]), 20)
+        speech = [x for x in view["lines"] if x["kind"] == "speech"]
+        for line in speech[:3]:
+            view = self.jobs.add_cut(view["id"], line_from=line["n"], line_to=line["n"])
+        view = self.jobs.add_cut(view["id"], frame=3600, position=1)
+        self.assertEqual([c["kind"] for c in view["plan"]["cuts"]], ["speech", "picture", "speech", "speech"])
+        shown = await self.jobs.preview(view["id"])
+        self.assertTrue((await self.jobs.build(view["id"], shown["ticket"]))["build"]["ok"])
+
+    async def test_by_hand_never_asks_the_model(self):
+        self.studio()
+        view = await self.finished_job("digest", by_hand=True)
+        self.assertEqual((view["state"], view["error"], self.fake.requests), ("ready", None, []))
+
+    async def test_a_model_that_cannot_compose_still_gives_a_plan(self):
+        self.studio(vision=False)
+        self.fake.replies = [answer_by_rule, "だめ", "だめ"]
+        view = await self.finished_job("digest")
+        self.assertEqual(view["error"], None)
+        self.assertGreater(len(view["plan"]["cuts"]), 2)
+        self.assertTrue(any("構成を決められなかった" in w for w in view["warnings"]))
+        self.studio([answer_by_rule, {"status": 500, "body": {"error": "crashed"}}], vision=False)
+        view = await self.finished_job("digest")
+        self.assertGreater(len(view["plan"]["cuts"]), 2, "the minutes spent on reading are not lost")
+
+    async def test_one_unreadable_answer_does_not_end_the_work(self):
+        self.studio(["だめ", "だめ"], context=2500, vision=False)
+        view = await self.finished_job("digest")
+        self.assertEqual(view["error"], None)
+        self.assertGreater(len(view["plan"]["cuts"]), 2)
+        self.assertTrue(any("候補を選んでいません" in w for w in view["warnings"]), view["warnings"])
+
+    async def test_clips_without_a_transcript_or_a_seeing_model(self):
+        self.studio(vision=False)
+        view = await self.finished_job("digest", "映像のみ_50p.mov")
+        self.assertEqual(view["state"], "ready")
+        self.assertIn("候補を選べませんでした", view["error"]["message"])
+        self.assertTrue(any("文字起こしがありません" in w for w in view["warnings"]))
+        self.studio(vision=True)
+        view = await self.finished_job("digest", "映像のみ_50p.mov", seconds=10)
+        self.assertEqual((view["error"], {c["kind"] for c in view["plan"]["cuts"]}), (None, {"picture"}))
+
+    async def test_a_second_run_can_be_undone_and_keeps_the_timeline_on_record(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        job = view["id"]
+        rows = [{"id": c["id"]} for c in view["plan"]["cuts"]]
+        mine = self.jobs.edit_plan(job, rows[2:])["plan"]["cuts"]
+        await self.jobs.build(job, (await self.jobs.preview(job))["ticket"])
+        self.jobs.start(job)
+        await self.jobs._tasks[job]
+        again = self.jobs.view(job)
+        self.assertNotEqual(again["plan"]["cuts"], mine)
+        self.assertEqual((again["build"]["ok"], again["build"]["outdated"]), (True, True), "the timeline still exists in Resolve")
+        self.assertEqual(self.jobs.undo(job)["plan"]["cuts"], mine)
+
+    async def test_a_transcript_made_later_is_read(self):
+        self.studio()
+        view = await self.finished_job("digest", SILENT)
+        job, cuts = view["id"], view["plan"]["cuts"]
+        self.jobs.start(job)
+        await self.jobs._tasks[job]
+        self.assertTrue(any("文字起こしがありません" in w for w in self.jobs.view(job)["warnings"]), "said every time")
+        clip = self.source(SILENT)
+        clip.script = [("A", "いま文字起こしをしました。", 1.0), ("", "", 6.0), ("A", "二つ目の話です。", 1.0)]
+        self.jobs.start(job, by_hand=True)
+        await self.jobs._tasks[job]
+        view = self.jobs.view(job)
+        self.assertIn("いま文字起こしをしました。", [line["text"] for line in view["lines"]])
+        self.assertEqual((view["warnings"], view["clip"]["transcript"]["segments"] > 0), ([], True))
+        lines = {line["n"]: line for line in view["lines"]}
+        self.assertEqual([(c["start"], c["end"]) for c in view["plan"]["cuts"]], [(c["start"], c["end"]) for c in cuts], "the cuts stay where they were")
+        for cut in view["plan"]["cuts"]:
+            self.assertTrue(lines[cut["line_from"]]["cell_start"] < cut["core_end"] and lines[cut["line_to"]]["cell_end"] > cut["core_start"], "and point at the new lines")
+
+    async def test_loud_captions_do_not_win_and_are_pointed_out(self):
+        self.studio()
+        view = await self.finished_job("digest", "映像のみ_50p.mov", seconds=10)
+        candidates = self.jobs.get(view["id"])["candidates"]
+        strong = [c for c in candidates if (c["text_strength"] or 0) >= 2]
+        self.assertTrue(strong)
+        for c in strong:
+            self.assertLess(c["score"], 1 + c["picture"] + (c["picture"] == 3) or 2)
+        for cut in view["plan"]["cuts"]:
+            candidate = next(c for c in candidates if c["line_from"] == cut["line_from"])
+            self.assertEqual(any("テロップ" in n for n in cut["notes"]), (candidate["text_strength"] or 0) >= 2)
+
+    async def test_format_and_length_can_be_changed(self):
+        self.studio()
+        view = await self.finished_job("digest", INTERVIEW, seconds=20)
+        self.assertEqual(view["format"]["label"], "3840×2160 23.976p")
+        self.jobs.configure(view["id"], {"format": {"fps": "29.97", "width": 1920, "height": 1080, "drop": True}, "start_tc": "10:00:00.00"})
+        self.assertEqual(self.jobs.view(view["id"])["start_tc"], "10:00:00;00")
+        for wrong in ({"format": {"fps": "7", "width": 1, "height": 1}}, {"params": {"seconds": 0}}, {"params": {"seconds": "abc"}}, {"start_tc": "99:99:99:99"}, {"params": {"audio": "loud"}}):
+            with self.assertRaises(JobError, msg=str(wrong)):
+                self.jobs.configure(view["id"], wrong)
+
+
+class SortingTest(StudioCase):
+    async def test_three_stages_with_reasons_and_nothing_lost(self):
+        self.studio()
+        view = await self.finished_job("sort", INTERVIEW)
+        blocks = view["blocks"]
+        self.assertEqual({b["stage"] for b in blocks}, {"keep", "check", "drop"})
+        for b in blocks:
+            if b["stage"] == "drop":
+                self.assertTrue(b["reason"] != "なし" and b["why"] and b["confidence"] >= 70, b)
+            if b["reason"] == "言い直し" and b["stage"] == "drop":
+                self.assertTrue(b["twin"])
+                twin = view["lines"][b["same_as"] - 1]
+                self.assertEqual(b["why"], f"{twin['tc']} で言い直している", "line numbers mean nothing outside of the app")
+        self.assertEqual((blocks[0]["cut_in"], blocks[-1]["cut_out"]), (0, view["clip"]["frames"]))
+
+    async def test_people_decide_and_a_second_run_respects_it(self):
+        self.studio()
+        view = await self.finished_job("sort", INTERVIEW)
+        dropped = next(b for b in view["blocks"] if b["stage"] == "drop")
+        view = self.jobs.decide(view["id"], [(dropped["line_from"], dropped["line_to"])], "keep")
+        self.assertEqual(view["summary"]["restored"], 1)
+        self.jobs.start(view["id"])
+        await self.jobs._tasks[view["id"]]
+        again = self.jobs.view(view["id"])
+        block = next(b for b in again["blocks"] if b["line_from"] <= dropped["line_from"] <= b["line_to"])
+        self.assertEqual((block["stage"], block["human"]), ("keep", True))
+        self.assertIsNone(again["build"])
+
+    async def test_only_the_chosen_rows_are_decided(self):
+        """Rows hidden by the filter lie between the chosen ones. They must not change."""
+        self.studio()
+        view = await self.finished_job("sort", INTERVIEW)
+        drops = [(b["line_from"], b["line_to"]) for b in view["blocks"] if b["stage"] == "drop"]
+        self.assertGreater(len(drops), 1)
+        before = {b["id"]: b for b in view["blocks"] if b["stage"] != "drop"}
+        view = self.jobs.decide(view["id"], drops, "drop")
+        self.assertEqual({b["id"]: b for b in view["blocks"] if b["stage"] != "drop"}, before)
+        self.assertEqual(sum(b["human"] for b in view["blocks"]), len(drops))
+        self.assertEqual(sum(b["human"] for b in self.jobs.undo(view["id"])["blocks"]), 0)
+
+    async def test_dropping_the_take_that_was_to_stay(self):
+        self.studio()
+        view = await self.finished_job("sort", INTERVIEW)
+        failed = next(b for b in view["blocks"] if b["reason"] == "言い直し" and b["stage"] == "drop")
+
+        def stage(view):
+            return next(b["stage"] for b in view["blocks"] if b["line_from"] <= failed["line_from"] <= b["line_to"])
+
+        changed = self.jobs.decide(view["id"], [(failed["same_as"], failed["same_as"])], "drop")
+        self.assertEqual(stage(changed), "check", "otherwise both takes would be gone")
+        self.assertEqual(self.jobs.undo(view["id"])["blocks"], view["blocks"], "one step back for one decision")
+        self.jobs.undo(view["id"], back=False)
+        self.jobs.start(view["id"])
+        await self.jobs._tasks[view["id"]]
+        self.assertEqual(stage(self.jobs.view(view["id"])), "check", "also after the model was asked again")
+
+    async def test_pictures_with_wrong_numbers(self):
+        """Some models count from zero, some repeat a number. Neither may move a rating to another picture."""
+        def shifted(change):
+            def answer(payload):
+                reply = answer_by_rule(payload)
+                body = json.loads(reply["text"]) if reply.get("text", "").startswith("{") else {}
+                if "pictures" in body:
+                    reply["text"] = json.dumps({"pictures": change(body["pictures"])}, ensure_ascii=False)
+                return reply
+            return answer
+
+        async def ratings(change):
+            self.studio([shifted(change)] * 9)
+            view = await self.finished_job("sort", SILENT)
+            return [(b["line_from"], b["line_to"], b["stage"], b["picture"]) for b in view["blocks"]], view["warnings"]
+
+        right, _ = await ratings(lambda rows: rows)
+        self.assertEqual((await ratings(lambda rows: [{**r, "n": r["n"] - 1} for r in rows]))[0], right, "counted from zero")
+        mixed, warnings = await ratings(lambda rows: [{**r, "n": n} for n, r in enumerate([*rows, rows[0]])])
+        self.assertEqual({stage for _, _, stage, _ in mixed}, {"check"}, "numbers that cannot be told apart")
+        self.assertTrue(any("読めませんでした" in w for w in warnings))
+        dark = [{"picture": 0, "text": 0, "what": "暗い"}]
+        once, _ = await ratings(lambda rows: [{"n": 1, **dark[0]}, {"n": 1, **dark[0]}])
+        self.assertNotIn("drop", {stage for _, _, stage, _ in once}, "the same picture twice is one opinion")
+
+    async def test_decisions_survive_a_transcript_made_later(self):
+        self.studio()
+        view = await self.finished_job("sort", SILENT, by_hand=True)
+        self.jobs.decide(view["id"], [(1, 3)], "drop")
+        clip = self.source(SILENT)
+        clip.script = [("A", "話しています。", 0.5)] * 12
+        self.jobs.start(view["id"], by_hand=True)
+        await self.jobs._tasks[view["id"]]
+        after = self.jobs.view(view["id"])
+        self.assertGreater(len(after["lines"]), 12)
+        end = view["lines"][2]["cell_end"]
+        for line in after["lines"]:
+            self.assertEqual(line["human"], line["cell_end"] <= end, line)
+
+    async def test_an_unreadable_answer_leaves_its_lines_undecided(self):
+        self.studio(["だめ", "だめ"], vision=False)
+        view = await self.finished_job("sort", INTERVIEW)
+        self.assertEqual({b["stage"] for b in view["blocks"]}, {"check"})
+        self.assertTrue(any("読めませんでした" in w for w in view["warnings"]))
+
+    async def test_trouble_with_pictures_keeps_what_the_words_have_shown(self):
+        def stages(view):
+            return {b["stage"] for b in view["blocks"]}
+
+        self.studio([answer_by_rule, "だめ", "だめ", "だめ", "だめ"])
+        view = await self.finished_job("sort", INTERVIEW)
+        self.assertEqual((view["error"], stages(view)), (None, {"keep", "check", "drop"}))
+        self.assertTrue(any("画の確認" in w and "読めませんでした" in w for w in view["warnings"]), view["warnings"])
+
+        self.studio([answer_by_rule, *[{"status": 400, "body": {"error": "images are not supported"}}] * 3])
+        view = await self.finished_job("sort", INTERVIEW)
+        self.assertEqual((view["error"], stages(view)), (None, {"keep", "check", "drop"}))
+        self.assertTrue(any("画の確認を 0 /" in w for w in view["warnings"]), view["warnings"])
+
+        self.studio()
+        with mock.patch.object(self.api, "frames", side_effect=ScriptFailure("Resolve が応答しません。")):
+            view = await self.finished_job("sort", INTERVIEW)
+        self.assertEqual((view["error"], stages(view)), (None, {"keep", "check", "drop"}))
+        self.assertTrue(any("Resolve が応答しません" in w for w in view["warnings"]), view["warnings"])
+
+    async def test_stopping_at_the_pictures_keeps_what_the_words_have_shown(self):
+        self.studio([answer_by_rule, {"text": "", "wait": 30}])
+        job = await self.jobs.create("sort", (await self.clip(INTERVIEW)).id, {})
+        self.jobs.start(job["id"])
+        async with asyncio.timeout(10):
+            while len(self.fake.requests) < 2:
+                await asyncio.sleep(0.01)
+        await self.jobs.stop(job["id"])
+        view = self.jobs.view(job["id"])
+        self.assertEqual((view["state"], view["error"]["code"]), ("ready", "stopped"))
+        self.assertEqual({b["stage"] for b in view["blocks"]}, {"keep", "check", "drop"})
+        self.assertTrue(any("画は確認していません" in w for w in view["warnings"]))
+
+    async def test_silence_only_goes_after_it_was_seen(self):
+        def dropped_silence(view):
+            silent = {x["n"] for x in view["lines"] if x["kind"] == "silence"}
+            return [b for b in view["blocks"] if b["stage"] == "drop" and silent & set(range(b["line_from"], b["line_to"] + 1))]
+
+        self.studio(vision=False)
+        self.assertEqual(dropped_silence(await self.finished_job("sort", INTERVIEW)), [])
+        self.studio()
+        view = await self.finished_job("sort", INTERVIEW)
+        for block in dropped_silence(view):
+            self.assertIsNotNone(block["picture"], block)
+
+    async def test_a_clip_without_speech_is_judged_by_its_pictures(self):
+        self.studio()
+        view = await self.finished_job("sort", "映像のみ_50p.mov")
+        self.assertEqual(view["error"], None)
+        self.assertTrue(all(b["picture"] is not None for b in view["blocks"]))
+        self.assertGreater(len({b["stage"] for b in view["blocks"]}), 1, [(b["stage"], b["picture"]) for b in view["blocks"]])
+
+    async def test_the_review_timeline_keeps_dropped_parts_disabled(self):
+        self.studio()
+        view = await self.finished_job("sort", INTERVIEW)
+        shown = await self.jobs.preview(view["id"], "review")
+        done = await self.jobs.build(view["id"], shown["ticket"], "review")
+        self.assertTrue(done["build"]["ok"], done["build"]["checks"])
+        items = self.resolve.open.current.video[0]
+        self.assertEqual(sum(x.end - x.start for x in items), view["clip"]["frames"], "the whole clip is still there")
+        self.assertEqual([x.enabled for x in items], [b["stage"] != "drop" for b in view["blocks"]])
+        marks = self.resolve.open.current.markers.values()
+        self.assertTrue(all("要確認" in m["name"] or "外す候補" in m["name"] for m in marks))
+        # The note names the place in the material, so a marker is still useful after moving things.
+        self.assertEqual([m["note"].splitlines()[0] for m in marks], [f"素材 {b['source_in']} – {b['source_out']}" for b in view["blocks"] if b["stage"] != "keep"])
+
+    async def test_the_short_version_leaves_them_out(self):
+        self.studio()
+        view = await self.finished_job("sort", INTERVIEW)
+        shown = await self.jobs.preview(view["id"], "short")
+        with self.assertRaises(JobError):  # shown for one kind, built as the other
+            await self.jobs.build(view["id"], shown["ticket"], "review")
+        done = await self.jobs.build(view["id"], shown["ticket"], "short")
+        self.assertTrue(done["build"]["ok"])
+        self.assertEqual(len(self.resolve.open.current.video[0]), sum(b["stage"] != "drop" for b in view["blocks"]))
+
+    async def test_a_drop_that_is_all_margin(self):
+        """Somebody drops a short piece, and the margins on both sides leave nothing of it."""
+        self.studio()
+        view = await self.finished_job("sort", INTERVIEW, by_hand=True)
+        job, line, clip = view["id"], view["lines"][3], self.jobs._clip(view | {"clip_raw": self.jobs.get(view["id"])["clip_raw"]})
+        seconds = (line["cell_end"] - line["cell_start"]) / clip.rate.nominal
+
+        async def dropped(margin):
+            self.jobs.configure(job, {"params": {"handle_seconds": margin}})
+            view = self.jobs.decide(job, [(4, 4)], "drop")
+            return view, next(b for b in view["blocks"] if b["stage"] == "drop"), (await self.jobs.preview(job, "review"))["warnings"]
+
+        view, block, told = await dropped(seconds / 2 + 0.2)
+        self.assertEqual((block["empty"], view["summary"]["remaining_frames"]), (True, clip.frames))
+        self.assertEqual((block["source_in"], block["source_out"]), (clip.tc(line["cell_start"]), clip.tc(line["cell_end"])), "the place it is about")
+        self.assertIn("外す候補のうち 1 か所は、前後ののりしろ", told[0])
+        self.assertIn("のりしろで埋まり、外れない", self.jobs.export(job, "csv")[1])
+
+        view, block, told = await dropped(seconds / 4)
+        self.assertEqual((block["empty"], [t for t in told if "のりしろ" in t]), (False, []))
+        self.assertLess(view["summary"]["remaining_frames"], clip.frames)
+
+    async def test_comparing_with_a_finished_edit(self):
+        self.studio()
+        view = await self.finished_job("sort", PROGRAMME)
+        finished = self.resolve.open.timelines[0]
+        result = (await self.jobs.compare(view["id"], finished.uid))["comparison"]
+        self.assertEqual((result["timeline"], result["used_ranges"], result["used_length"]), ("本編_納品版", 3, "1'06\"00"))
+        self.assertIsNone(self.jobs.decide(view["id"], [(1, 6)], "drop")["comparison"], "the old result says nothing about the new decisions")
+        self.assertGreater((await self.jobs.compare(view["id"], finished.uid))["comparison"]["lost_rate"], 0)
+        other = await self.finished_job("sort", INTERVIEW)
+        with self.assertRaisesRegex(JobError, "使われていません"):
+            await self.jobs.compare(other["id"], finished.uid)
+
+    async def test_sorting_by_hand(self):
+        self.studio()
+        view = await self.finished_job("sort", INTERVIEW, by_hand=True)
+        view = self.jobs.decide(view["id"], [(1, 4)], "drop")
+        self.assertEqual([(b["stage"], b["line_from"]) for b in view["blocks"]], [("drop", 1), ("check", 5)])
+
+
+class UndoTest(StudioCase):
+    async def test_every_change_by_hand_can_be_undone_and_repeated(self):
+        self.studio()
+        job = (first := await self.finished_job("digest"))["id"]
+        states = [first["plan"]["cuts"]]
+        rows = [{"id": c["id"]} for c in first["plan"]["cuts"]]
+        states.append(self.jobs.edit_plan(job, rows[1:])["plan"]["cuts"])
+        states.append(self.jobs.edit_plan(job, rows[:0:-1], fit=True)["plan"]["cuts"])
+        states.append(self.jobs.add_cut(job, line_from=3)["plan"]["cuts"])
+        for expected in reversed(states[:-1]):
+            self.assertEqual(self.jobs.undo(job)["plan"]["cuts"], expected)
+        with self.assertRaises(JobError):
+            self.jobs.undo(job)
+        for expected in states[1:]:
+            view = self.jobs.undo(job, back=False)
+            self.assertEqual(view["plan"]["cuts"], expected)
+        self.assertEqual((view["can_undo"], view["can_redo"]), (True, False))
+
+    async def test_decisions(self):
+        self.studio()
+        view = await self.finished_job("sort", INTERVIEW)
+        before = view["blocks"]
+        self.jobs.decide(view["id"], [(1, 9)], "keep")
+        self.jobs.decide(view["id"], [(5, 12)], "drop")
+        self.jobs.undo(view["id"])
+        self.assertEqual(self.jobs.undo(view["id"])["blocks"], before)
+        self.jobs.decide(view["id"], [(2, 2)], "check")
+        with self.assertRaises(JobError):  # a new change ends the line of undone ones
+            self.jobs.undo(view["id"], back=False)
+
+
+class KeepingTest(StudioCase):
+    async def test_jobs_survive_a_restart(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        again = Jobs(self.api, self.llm, self.hub)
+        self.assertEqual(again.view(view["id"])["plan"], self.jobs.view(view["id"])["plan"])
+
+    async def test_a_job_interrupted_by_closing_can_be_continued(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        path = Path(self.home) / "jobs" / f"{view['id']}.json"
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**saved, "state": "building"}), encoding="utf-8")
+        job = Jobs(self.api, self.llm, self.hub).view(view["id"])
+        self.assertEqual((job["state"], job["error"]["code"]), ("ready", "build"), "asking the model again would not help")
+        path.write_text(json.dumps({**saved, "state": "working"}), encoding="utf-8")
+        self.assertEqual(Jobs(self.api, self.llm, self.hub).view(view["id"])["error"]["code"], "interrupted")
+
+    async def test_broken_files_and_strange_ids(self):
+        self.studio()
+        folder = Path(self.home) / "jobs"
+        folder.mkdir()
+        (folder / "20260101-000000-aaaaaa.json").write_text("{", encoding="utf-8")
+        self.assertEqual(Jobs(self.api, self.llm, self.hub).list(), [])
+        for bad in ("../config", "x/../../y", "", "UPPER-CASE"):
+            with self.assertRaises(JobError, msg=bad):
+                JobStore().load(bad)
+
+    async def test_another_project_is_open(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        self.resolve.open = self.resolve.projects["別の番組"]
+        with self.assertRaisesRegex(Exception, "プロジェクトが"):
+            await self.jobs.preview(view["id"])
+
+    async def test_stopping(self):
+        self.studio([{"text": "", "wait": 30}])
+        job = await self.jobs.create("digest", (await self.clip()).id, {})
+        self.jobs.start(job["id"])
+        async with asyncio.timeout(10):
+            while not self.fake.requests:
+                await asyncio.sleep(0.01)
+        with self.assertRaisesRegex(JobError, "実行中"):
+            self.jobs.configure(job["id"], {"params": {"seconds": 10}})
+        await self.jobs.stop(job["id"])
+        view = self.jobs.view(job["id"])
+        self.assertEqual((view["state"], view["error"]["code"], self.jobs.busy), ("ready", "stopped", False))
+
+    async def test_deleting_a_job_leaves_resolve_alone(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        await self.jobs.build(view["id"], (await self.jobs.preview(view["id"]))["ticket"])
+        await self.jobs.delete(view["id"])
+        self.assertEqual((self.jobs.list(), len(self.resolve.open.timelines)), ([], 2))
+
+
+class DamagedFileTest(StudioCase):
+    async def test_one_damaged_file_does_not_stop_the_app(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        folder = JobStore().folder
+        (folder / "cut-off.json").write_text('{"id": "cut-', encoding="utf-8")
+        (folder / "list.json").write_text("[1, 2]", encoding="utf-8")
+        whole = json.loads((folder / f"{view['id']}.json").read_text(encoding="utf-8"))
+        (folder / "old-one.json").write_text(json.dumps({**{k: v for k, v in whole.items() if k != "clip_raw"}, "id": "old-one"}), encoding="utf-8")
+        self.assertEqual([job["id"] for job in Jobs(self.api, self.llm, self.hub).list()], [view["id"]])
+        self.assertEqual(len(list(folder.glob("*.json"))), 4, "nothing is thrown away")
+
+
+class TargetTest(StudioCase):
+    async def test_another_length_than_wanted_is_said_before_building(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        self.assertFalse([w for w in (await self.jobs.preview(view["id"]))["warnings"] if "目標" in w])
+        self.jobs.configure(view["id"], {"params": {"seconds": 31}})
+        self.assertIn("目標の 31 秒より 1\"00 短くなっています", " ".join((await self.jobs.preview(view["id"]))["warnings"]))
+        self.jobs.configure(view["id"], {"params": {"seconds": 29}})
+        self.assertIn("目標の 29 秒より 1\"00 長くなっています", " ".join((await self.jobs.preview(view["id"]))["warnings"]))
+
+
+class NoChangeTest(StudioCase):
+    async def test_doing_nothing_is_not_a_step_to_undo(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        self.assertFalse(self.jobs.edit_plan(view["id"], [{"id": c["id"], "start": c["start"], "end": c["end"], "locked": c["locked"], "role": c["role"]} for c in view["plan"]["cuts"]])["can_undo"])
+        view = await self.finished_job("sort", INTERVIEW)
+        row = (view["blocks"][0]["line_from"], view["blocks"][0]["line_to"])
+        self.assertFalse(self.jobs.decide(view["id"], [row], None)["can_undo"], "there was no decision to take back")
+        self.assertTrue(self.jobs.decide(view["id"], [row], "keep")["can_undo"])
+        self.jobs.decide(view["id"], [row], "keep")
+        self.assertFalse(self.jobs.undo(view["id"])["can_undo"], "the same decision twice is one step")
+
+
+class BuildRecordTest(StudioCase):
+    """The app must always know what it left in Resolve."""
+
+    async def built(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        return await self.jobs.build(view["id"], (await self.jobs.preview(view["id"]))["ticket"])
+
+    async def test_a_failed_second_build_does_not_forget_the_first(self):
+        first = await self.built()
+        self.jobs.configure(first["id"], {"name": "二つ目"})
+        ticket = (await self.jobs.preview(first["id"]))["ticket"]
+        self.resolve.open.rendering = True
+        second = await self.jobs.build(first["id"], ticket)
+        self.assertEqual((second["error"]["code"], second["build"], second["leftovers"]), ("build", first["build"], []))
+        self.resolve.open.rendering = False
+
+        def fail(script):
+            return ToolResult(False, error="素材がオフラインです。") if scripts.BUILD_FILL in script else None
+
+        self.connection.before_script = fail
+        third = await self.jobs.build(first["id"], ticket)
+        self.connection.before_script = None
+        left = third["leftovers"][0]["timeline"]
+        self.assertEqual((third["build"], left["name"]), (first["build"], "二つ目"))
+
+        self.jobs.configure(first["id"], {"name": "別の名前"})
+        fourth = await self.jobs.build(first["id"], (await self.jobs.preview(first["id"]))["ticket"])
+        self.assertEqual((fourth["build"]["timeline"]["name"], fourth["leftovers"]), ("別の名前", third["leftovers"]), "a success does not hide what is left")
+        with self.assertRaisesRegex(JobError, "この作業で作成した"):
+            await self.jobs.discard(first["id"], self.resolve.open.timelines[0].uid)
+        after = await self.jobs.discard(first["id"], left["id"])
+        self.assertEqual((after["build"], after["leftovers"]), (fourth["build"], []))
+        self.assertNotIn(left["name"], [t.name for t in self.resolve.open.timelines])
+
+    async def test_a_timeline_that_was_already_removed_in_resolve(self):
+        first = await self.built()
+        self.resolve.open.timelines.pop()
+        self.resolve.open.current = self.resolve.open.timelines[0]
+        self.assertIsNone((await self.jobs.discard(first["id"], first["build"]["timeline"]["id"]))["build"])
+        self.assertEqual(len(self.resolve.open.timelines), 1)
+
+    async def test_closing_while_building(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        ticket = (await self.jobs.preview(view["id"]))["ticket"]
+
+        def close(script):
+            if scripts.BUILD_FILL in script:
+                raise asyncio.CancelledError
+
+        self.connection.before_script = close
+        with self.assertRaises(asyncio.CancelledError):
+            await self.jobs.build(view["id"], ticket)
+        self.connection.before_script = None
+        again = Jobs(self.api, self.llm, self.hub)
+        job = again.view(view["id"])
+        self.assertIn("作成中に終了", job["error"]["message"])
+        self.assertEqual((job["state"], job["error"]["code"], job["build"]), ("ready", "build", None))
+        left = job["leftovers"][0]["timeline"]
+        self.assertEqual(left["name"], self.resolve.open.timelines[-1].name)
+        after = await again.discard(view["id"], left["id"])
+        self.assertEqual((after["leftovers"], after["error"], len(self.resolve.open.timelines)), ([], None, 1))
+
+
+class ExportTest(StudioCase):
+    async def test_a_long_block_is_written_out_in_full(self):
+        self.studio(vision=False)
+        view = await self.finished_job("sort")
+        view = self.jobs.decide(view["id"], [(1, len(view["lines"]))], "keep")
+        self.assertEqual(len(view["blocks"]), 1)
+        spoken = [line["text"] for line in view["lines"] if line["text"]]
+        self.assertGreater(len("".join(spoken)), 600)
+        text = self.jobs.export(view["id"], "csv")[1]
+        self.assertEqual([part for part in spoken if part not in text], [])
+
+    async def test_csv_and_edl(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        name, text = self.jobs.export(view["id"], "csv")
+        self.assertTrue(name.endswith(".csv") and text.startswith("\ufeff"))
+        rows = list(csv.reader(io.StringIO(text[1:])))
+        self.assertEqual(len(rows), 1 + len(view["plan"]["cuts"]))
+        _, edl = self.jobs.export(view["id"], "edl")
+        rate, total = Rate.parse(29.97), 0
+        for line in (x for x in edl.splitlines() if x[:3].isdigit()):
+            a, b, c, d = (tc_to_frames(t, rate) for t in line.split()[-4:])
+            self.assertEqual(b - a, d - c)
+            total += d - c
+        self.assertEqual(total, 900)
+
+    async def test_an_edl_across_frame_rates_is_refused(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        self.jobs.configure(view["id"], {"format": {"fps": "25", "width": 1920, "height": 1080}})
+        with self.assertRaisesRegex(JobError, "EDL"):
+            self.jobs.export(view["id"], "edl")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,296 @@
+"""Turns a Resolve transcript into numbered lines that a small model can judge.
+
+The model only ever sees and returns line numbers. Every time value stays on this side,
+so a wrong answer can pick a wrong line but can never invent a wrong timecode.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import unicodedata
+from collections import Counter
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from .resolve_api import Clip
+from .timecode import seconds_to_frames, tc_to_frames
+
+SILENCE_MARK = "(...)"
+MAX_LINE_SECONDS = 7.0
+MIN_LINE_SECONDS = 1.0
+BREAK_GAP_SECONDS = 0.6
+SILENCE_SECONDS = 1.5
+#: Longer silences become several lines: minutes of pictures are not one thing.
+MAX_SILENCE_SECONDS = 10.0
+
+_SENTENCE_END = re.compile(r"[。！？!?]$|\.$")
+_SOFT_END = re.compile(r"[、,，]$|(?:です|ます|した|ません|ですね|ますね|けど|から|ので)$")
+
+
+@dataclass
+class Line:
+    """One stretch of the source. start/end are what is heard, from/to cover the gaps too."""
+
+    n: int
+    start: int
+    end: int
+    text: str = ""
+    speaker: str = ""
+    kind: str = "speech"  # speech / silence
+    cell_start: int = 0
+    cell_end: int = 0
+    unreliable: str = ""
+    similar_to: int = 0
+    similarity: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class _Word:
+    start: int
+    end: int
+    text: str
+    speaker: str
+    segment: int
+
+
+@dataclass
+class _Draft:
+    words: list[_Word] = field(default_factory=list)
+
+    @property
+    def start(self) -> int:
+        return self.words[0].start
+
+    @property
+    def end(self) -> int:
+        return max(w.end for w in self.words)
+
+    @property
+    def text(self) -> str:
+        return "".join(w.text for w in self.words).strip()
+
+
+def build_lines(clip: Clip, segments: list[Any]) -> list[Line]:
+    """Speech lines of a few seconds each, plus silence lines, covering the whole clip."""
+    seconds = lambda s: max(1, seconds_to_frames(s, clip.rate))  # noqa: E731
+    drafts: list[_Draft] = []
+    current = _Draft()
+    last_segment = -1
+    for word in _words(clip, segments):
+        if current.words:
+            previous = current.words[-1]
+            length = previous.end - current.start
+            if (
+                word.start - previous.end >= seconds(BREAK_GAP_SECONDS)
+                or word.speaker != previous.speaker
+                or (word.segment != last_segment and length >= seconds(MIN_LINE_SECONDS))
+                or (_SENTENCE_END.search(previous.text.strip()) and length >= seconds(MIN_LINE_SECONDS))
+            ):
+                drafts.append(current)
+                current = _Draft()
+        current.words.append(word)
+        last_segment = word.segment
+    if current.words:
+        drafts.append(current)
+
+    pieces = [piece for draft in drafts for piece in _split_long(draft, seconds(MAX_LINE_SECONDS), clip)]
+    lines = [
+        Line(0, max(0, p.start), min(clip.frames, max(p.end, p.start + 1)), p.text, p.words[0].speaker)
+        for p in pieces
+        if p.text and p.start < clip.frames
+    ]
+    return _finish(_with_silence(_without_overlap(lines), clip.frames, seconds(SILENCE_SECONDS), seconds(MAX_SILENCE_SECONDS)), clip)
+
+
+def lines_without_transcript(clip: Clip) -> list[Line]:
+    """Even steps for clips without speech, so that pictures can still be judged."""
+    step = MAX_SILENCE_SECONDS / 2 if clip.frames <= 720 * clip.rate.exact else MAX_SILENCE_SECONDS
+    return _finish(_silence(0, clip.frames, seconds_to_frames(step, clip.rate)), clip)
+
+
+def longest_silences(lines: list[Line], limit: int, clip: Clip) -> list[Line]:
+    """Up to `limit` silences: the longest, and an even choice among those of about the same length."""
+
+    def size(line: Line) -> int:
+        return round((line.end - line.start) / float(clip.rate.exact))
+
+    rows = sorted(lines, key=lambda line: (-size(line), line.start))
+    if len(rows) > limit:
+        edge = size(rows[limit - 1])
+        longer = [line for line in rows if size(line) > edge]
+        equal, room = [line for line in rows if size(line) == edge], limit - len(longer)
+        rows = longer + [equal[(2 * i + 1) * len(equal) // (2 * room)] for i in range(room)]
+    return sorted(rows, key=lambda line: line.start)
+
+
+def _words(clip: Clip, segments: list[Any]) -> list[_Word]:
+    out: list[_Word] = []
+    unit = 2 if clip.counts_fields else 1
+    origin = clip.start_frame * unit
+    day = tc_to_frames("23:59:59:00", clip.tc_rate, clip.drop) + clip.tc_rate.nominal
+
+    def offset(tc: str) -> float | None:
+        try:
+            frames = tc_to_frames(tc, clip.tc_rate, clip.drop) - origin
+        except ValueError:
+            return None
+        return (frames + day if frames < -clip.tc_rate.nominal * 60 else frames) / unit
+
+    for number, (start, end, speaker, text, words) in enumerate(segments):
+        for a, b, piece in words or [[start, end, text]]:
+            first, last = offset(a), offset(b)
+            if first is None or piece.strip() in ("", SILENCE_MARK):
+                continue
+            begin = math.floor(first)
+            finish = math.ceil(last) if last is not None and last > first else begin + 1
+            # Alignment sometimes stretches one word over the music or silence that follows it.
+            longest = seconds_to_frames(0.8 + 0.4 * len(piece.strip()), clip.rate)
+            out.append(_Word(begin, min(finish, begin + longest), piece, speaker, number))
+    return out
+
+
+def _split_long(draft: _Draft, limit: int, clip: Clip) -> list[_Draft]:
+    """Cut a long passage at the most natural place near its middle."""
+    if draft.end - draft.start <= limit or len(draft.words) < 2:
+        return [draft]
+    middle = (draft.start + draft.end) / 2
+    span = max(1, draft.end - draft.start)
+    second = float(clip.rate.exact)
+
+    def quality(i: int) -> float:
+        left, right = draft.words[i - 1], draft.words[i]
+        pause = max(0, right.start - left.end) / second
+        ending = left.text.strip()
+        bonus = 1.2 if _SENTENCE_END.search(ending) else 0.6 if _SOFT_END.search(ending) else 0.0
+        return min(pause, 1.0) * 2 + bonus - abs(right.start - middle) / span * 1.5
+
+    at = max(range(1, len(draft.words)), key=quality)
+    halves = (_Draft(draft.words[:at]), _Draft(draft.words[at:]))
+    return [piece for half in halves for piece in _split_long(half, limit, clip)]
+
+
+def _without_overlap(lines: list[Line]) -> list[Line]:
+    """People talk over each other; lines must not, or a frame would belong to two of them."""
+    out: list[Line] = []
+    for line in sorted(lines, key=lambda x: (x.start, x.end)):
+        if out and line.start < out[-1].end:
+            if line.start <= out[-1].start or line.end <= out[-1].end:
+                out[-1].text += line.text
+                out[-1].end = max(out[-1].end, line.end)
+                continue
+            out[-1].end = line.start
+        out.append(line)
+    return out
+
+
+def _silence(start: int, end: int, longest: int) -> list[Line]:
+    count = max(1, math.ceil((end - start) / max(1, longest)))
+    edges = [start + (end - start) * i // count for i in range(count + 1)]
+    return [Line(0, a, b, kind="silence") for a, b in zip(edges, edges[1:], strict=False)]
+
+
+def _with_silence(speech: list[Line], total: int, minimum: int, longest: int) -> list[Line]:
+    out: list[Line] = []
+    at = 0
+    for line in speech:
+        if line.start - at >= minimum:
+            out += _silence(at, line.start, longest)
+        out.append(line)
+        at = max(at, line.end)
+    if total - at >= minimum or not out:
+        out += _silence(at, total, longest)
+    return out
+
+
+def _finish(lines: list[Line], clip: Clip) -> list[Line]:
+    for n, line in enumerate(lines, 1):
+        line.n = n
+    # Neighbours meet in the middle of the short pause between them: no frame is left over.
+    for earlier, later in zip(lines, lines[1:], strict=False):
+        if later.kind == "silence":
+            border = later.start
+        elif earlier.kind == "silence":
+            border = earlier.end
+        else:
+            border = (earlier.end + later.start) // 2
+        earlier.cell_end = later.cell_start = max(earlier.cell_start, border)
+    if lines:
+        lines[0].cell_start, lines[-1].cell_end = 0, clip.frames
+    _mark_unreliable(lines, clip)
+    _mark_similar(lines)
+    return lines
+
+
+def normalized(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text).lower()
+    return "".join(c for c in text if c.isalnum())
+
+
+def _mark_unreliable(lines: list[Line], clip: Clip) -> None:
+    """Speech recognition errors have a recognisable shape. They must not steer decisions."""
+    speech = [line for line in lines if line.kind == "speech"]
+    counts = Counter(normalized(line.text) for line in speech)
+    for i, line in enumerate(speech):
+        text = line.text.strip()
+        plain = normalized(text)
+        seconds = max((line.end - line.start) / float(clip.rate.exact), 0.04)
+        japanese = sum(1 for c in plain if ord(c) > 0x2E7F) > len(plain) * 0.3
+        neighbours = [normalized(s.text) for s in speech[max(0, i - 3) : i + 4]]
+        if not plain:
+            line.unreliable = "記号だけ"
+        elif len(plain) >= 8 and len(set(plain)) / len(plain) < 0.3:
+            line.unreliable = "同じ文字の連続"
+        elif len(plain) >= 4 and counts[plain] >= 3 and neighbours.count(plain) >= 3:
+            line.unreliable = "同じ文の繰り返し"
+        elif len(plain) >= 8 and len(plain) / seconds > (15 if japanese else 32):
+            line.unreliable = "速すぎる発話"
+
+
+def _mark_similar(lines: list[Line]) -> None:
+    """Link a line to a later one that says the same (retakes, repeated statements)."""
+
+    def pairs(text: str) -> set[str]:
+        return {text[i : i + 2] for i in range(len(text) - 1)}
+
+    pool = [(line, pairs(normalized(line.text))) for line in lines if line.kind == "speech" and not line.unreliable]
+    pool = [(line, grams) for line, grams in pool if len(grams) >= 5]
+    index: dict[str, list[int]] = {}
+    for i, (_, grams) in enumerate(pool):
+        for gram in grams:
+            index.setdefault(gram, []).append(i)
+    for i, (line, grams) in enumerate(pool):
+        shared: Counter[int] = Counter()
+        for gram in grams:
+            if len(index[gram]) <= 60:  # skip very common pairs
+                shared.update(j for j in index[gram] if j > i)
+        for j, common in shared.most_common(5):
+            other, other_grams = pool[j]
+            score = common / min(len(grams), len(other_grams))
+            balance = min(len(grams), len(other_grams)) / max(len(grams), len(other_grams))
+            if score >= 0.7 and balance >= 0.4 and score > line.similarity:
+                line.similar_to, line.similarity = other.n, round(score, 2)
+
+
+# -- text for the model ---------------------------------------------------------------------
+
+
+def clock(frames: int, clip: Clip) -> str:
+    seconds = int(frames / float(clip.rate.exact))
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def line_for_model(line: Line, clip: Clip) -> str:
+    """`12|3:05|2.4秒|text` with short notes, about 30 tokens."""
+    seconds = (line.end - line.start) / float(clip.rate.exact)
+    notes = []
+    if line.unreliable:
+        notes.append("聞き取り不確か")
+    if line.similar_to:
+        notes.append(f"{line.similar_to}と似る")
+    note = f"［{'・'.join(notes)}］" if notes else ""
+    text = "（発話なし）" if line.kind == "silence" else line.text[:160]
+    return f"{line.n}|{clock(line.start, clip)}|{seconds:.1f}秒|{text}{note}"

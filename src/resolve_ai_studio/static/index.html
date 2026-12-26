@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Resolve AI Studio</title>
+<link rel="icon" href="/static/icon.ico">
+<link rel="stylesheet" href="/static/styles.css">
+<script type="module" src="/static/app.js"></script>
+</head>
+<body>
+<header class="top">
+  <nav class="tabs" aria-label="作業の種類">
+    <a href="#/digest" class="tab" data-tab="digest" title="ダイジェスト（Ctrl+1）">ダイジェスト</a>
+    <a href="#/sort" class="tab" data-tab="sort" title="素材整理（Ctrl+2）">素材整理</a>
+    <a href="#/chat" class="tab" data-tab="chat" title="チャット（Ctrl+3）">チャット</a>
+  </nav>
+  <div id="status" class="status"></div>
+</header>
+<div id="notices" class="notices"></div>
+<main id="main" class="main" tabindex="-1"></main>
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+</body>
+</html>

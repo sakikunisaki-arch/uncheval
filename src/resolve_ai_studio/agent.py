@@ -1,0 +1,623 @@
+"""The chat: a model that works step by step with tools, under the user's control.
+
+A turn runs in the background and writes to the event log, so closing or reloading the
+window neither stops it nor loses a pending approval. The conversation sent to the model is
+always complete: every tool call has a result, also after a stop or an error.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from collections.abc import Callable
+from typing import Any
+
+from .changes import FORESEEN, Board, Forecast, differences, foresee, in_frames, playhead, setback, unfit
+from .config import AppConfig
+from .events import EventHub
+from .llm import LLMClient, LLMError, ModelInfo, Reply, estimate_tokens, message_tokens, text_tool_calls
+from .mcp_bridge import MCPConnection, ScriptFailure, ToolInfo, ToolResult, error_text
+from .prompts import chat_system
+from .resolve_api import Clip, ResolveApi
+from .studio_tools import TOOLS as STUDIO
+from .studio_tools import StudioTools
+from .timecode import Format, Rate
+from .tool_policy import (
+    BLOCKED, COMPACT, DANGER, OFF_BY_DEFAULT, READ, REST, RISK_LABELS, SETTLED, SHOWS, VIEW, NameBook, as_offered, compact, definition, explain, item_ids, label_of, needs_approval, outdated, read_arguments,
+    risk_of, summary_of, without_added,
+)  # fmt: skip
+
+log = logging.getLogger(__name__)
+
+FLUSH_SECONDS = 0.06
+SAME_CALL_LIMIT = 3
+#: Resolve redraws its window after every change. Removing a track 0.02 seconds after the clips on it
+#: made 21.1.2 quit with "Assertion failed: layerItem", so it gets a moment after each change.
+SETTLE = 0.3
+
+
+class ChatError(Exception):
+    pass
+
+
+class Agent:
+    def __init__(self, config: Callable[[], AppConfig], llm: LLMClient, primary: MCPConnection, api: ResolveApi, hub: EventHub) -> None:
+        self._config, self.llm, self.primary, self.api, self.hub = config, llm, primary, api, hub
+        self.studio = StudioTools(api)
+        self.messages: list[dict[str, Any]] = []
+        self.entries: list[dict[str, Any]] = []
+        self.book = NameBook()
+        self._task: asyncio.Task[None] | None = None
+        self._approvals: dict[str, asyncio.Future[bool]] = {}
+        self._count = 0
+        self.can_continue = False
+        self.context_note: dict[str, int] = {}
+
+    # -- state for the screen ----------------------------------------------------------------
+
+    @property
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def snapshot(self) -> dict[str, Any]:
+        return {"entries": self.entries, "running": self.running, "can_continue": self.can_continue, "context": self.context_note}
+
+    def _status(self) -> None:
+        self.hub.publish("chat_status", running=self.running, can_continue=self.can_continue, context=self.context_note)
+
+    def _add(self, kind: str, **data: Any) -> dict[str, Any]:
+        self._count += 1
+        entry = {"id": f"m{self._count}", "type": kind, "at": time.time(), **data}
+        self.entries.append(entry)
+        self.hub.publish("chat_entry", entry=entry)
+        return entry
+
+    def _update(self, entry: dict[str, Any], **data: Any) -> None:
+        entry.update(data)
+        self.hub.publish("chat_entry", entry=entry)
+
+    def _notice(self, level: str, text: str, code: str = "") -> None:
+        self._add("notice", level=level, text=text, code=code)
+
+    # -- control ---------------------------------------------------------------------------------
+
+    def send(self, text: str) -> None:
+        text = text.strip()
+        if not text:
+            raise ChatError("メッセージを入力してください。")
+        if self.running:
+            raise ChatError("まだ実行中です。止めてから送ってください。")
+        self._add("user", text=text)
+        self.messages.append({"role": "user", "content": text})
+        self._begin()
+
+    def resume(self) -> None:
+        """Go on after the step limit, an error or a stop."""
+        if self.running:
+            raise ChatError("まだ実行中です。")
+        if not self.messages:
+            raise ChatError("続ける会話がありません。")
+        if self.messages[-1]["role"] == "assistant":
+            self.messages.append({"role": "user", "content": "続けてください。"})
+        self._begin()
+
+    def _begin(self) -> None:
+        self.can_continue = False
+        self._task = asyncio.create_task(self._turn(), name="chat-turn")
+        self._status()
+
+    async def stop(self) -> None:
+        if self.running and self._task:
+            self._task.cancel()
+            await asyncio.wait({self._task}, timeout=8)
+
+    async def reset(self) -> None:
+        """A new conversation. Waits for a running turn, so that it cannot write into the new one."""
+        await self.stop()
+        self.messages, self.entries, self.book = [], [], NameBook()
+        self.can_continue, self.context_note = False, {}
+        self.hub.publish("chat_reset")
+        self._status()
+
+    def approve(self, entry_id: str, approved: bool) -> None:
+        future = self._approvals.pop(entry_id, None)
+        if future is None or future.done():
+            raise ChatError("この確認は、もう有効ではありません。")
+        future.set_result(approved)
+
+    # -- tools -----------------------------------------------------------------------------------
+
+    def toolbox(self) -> list[dict[str, Any]]:
+        """All tools with their risk and whether they are offered to the model, for the settings."""
+        cfg = self._config()
+        rows = []
+        for source, tools, usable in (("app", STUDIO, self.api.available), ("mcp", self.primary.tools, self.primary.ready)):
+            for info in tools.values():
+                if info.name in BLOCKED:
+                    continue
+                reason, on = "", True
+                if info.name in cfg.disabled_tools:
+                    on, reason = False, "設定でオフにしています。"
+                elif info.name in cfg.enabled_tools:
+                    pass
+                elif info.name in OFF_BY_DEFAULT:
+                    on, reason = False, OFF_BY_DEFAULT[info.name]
+                elif cfg.tool_profile == "compact" and info.name not in COMPACT:
+                    on, reason = False, "よく使うツールだけを渡す設定のため、オフです。"
+                risk = risk_of(info.name, None, info)
+                rows.append(
+                    {"name": info.name, "label": label_of(info.name), "risk": risk, "risk_label": RISK_LABELS[risk], "source": source, "on": on and usable, "enabled": on,
+                     "reason": reason, "description": summary_of(info)[0][:300], "asks": needs_approval(risk, cfg.approval_mode)}
+                )  # fmt: skip
+        return rows
+
+    def _offered(self) -> dict[str, ToolInfo]:
+        names = {row["name"] for row in self.toolbox() if row["on"]}
+        return {n: as_offered(t) for n, t in {**self.primary.tools, **STUDIO}.items() if n in names}
+
+    # -- one turn --------------------------------------------------------------------------------
+
+    async def _turn(self) -> None:
+        try:
+            if self.primary.state == "failed":  # the server may be back by now
+                await self.primary.start()
+            await self._work()
+        except asyncio.CancelledError:
+            self._notice("info", "停止しました。", "stopped")
+            self.can_continue = True
+        except LLMError as exc:
+            self._notice("error", str(exc), exc.code)
+            self.can_continue = True
+        except Exception as exc:
+            log.exception("chat turn failed")
+            self._notice("error", f"予期しないエラーです（{type(exc).__name__}）。ログに記録しました。", "bug")
+            self.can_continue = True
+        finally:
+            for entry in self.entries:
+                if entry["type"] == "assistant" and not entry["done"]:
+                    self._update(entry, done=True)
+                elif entry["type"] == "tool" and entry["state"] in ("preparing", "waiting", "running"):
+                    unclear = entry["state"] == "running" and entry["risk"] != READ
+                    self._update(entry, state="uncertain" if unclear else "skipped", summary="停止しました。Resolve 側で実行された可能性があります。" if unclear else "実行していません。")
+            self._approvals.clear()
+            self._repair()
+            self._task = None
+            self._status()
+            self.hub.attention()
+
+    def _repair(self) -> None:
+        """Give every call without a result one, otherwise servers reject the next request."""
+        out: list[dict[str, Any]] = []
+        for i, message in enumerate(self.messages):
+            out.append(message)
+            if message["role"] != "assistant" or not message.get("tool_calls"):
+                continue
+            answered = set()
+            for later in self.messages[i + 1 :]:
+                if later["role"] != "tool":
+                    break
+                answered.add(later["tool_call_id"])
+            # Results follow directly, so the missing ones can be added after them.
+            missing = [c for c in message["tool_calls"] if c["id"] not in answered]
+            for call in missing:
+                out.append(
+                    {"role": "tool", "tool_call_id": call["id"], "content": json.dumps({"ok": False, "error": "途中で停止したため、実行していないか、結果が不明です。"}, ensure_ascii=False)}
+                )
+        self.messages = out
+
+    async def _work(self) -> None:
+        cfg = self._config()
+        model = await self.llm.current_model()
+        offered = self._offered()
+        if not offered:
+            self._notice("warning", "Resolve に接続していないため、会話だけできます。編集や確認はできません。", "no_tools")
+        tools = [definition(t) for t in offered.values()]
+        repeated: dict[str, int] = {}
+        acted: set[str] = set()
+        for _ in range(cfg.max_steps):
+            reply = await self._ask(model, tools)
+            calls = reply.tool_calls or text_tool_calls(reply.text, set(offered))
+            message: dict[str, Any] = {"role": "assistant", "content": reply.text}
+            if calls and not reply.tool_calls:
+                message["content"] = ""  # the call was written as text; keep it only as a call
+                self._update(self._last_assistant(), text="")
+            if reply.cut_off and calls:
+                # The last call may be incomplete. Running it could do something else than meant.
+                self._notice("error", f"出力の上限に達し、ツールの指示が途中で切れたため、実行していません。{reply.advice}", "length")
+                if reply.text:
+                    self.messages.append({"role": "assistant", "content": reply.text})
+                self.can_continue = True
+                return
+            if not calls:
+                if reply.text:
+                    self.messages.append(message)
+                    if reply.cut_off:
+                        self._notice("warning", "答えが途中で切れています。「続ける」で続きを頼めます。", "length")
+                        self.can_continue = True
+                    return
+                if reply.cut_off:
+                    self._notice("error", f"考えている途中で出力の上限に達し、答えが出ませんでした。{reply.advice}", "length")
+                else:
+                    self._notice("warning", "モデルが何も答えませんでした。言い方を変えるか、もう一度試してください。", "empty")
+                self.can_continue = True
+                return
+            message["tool_calls"] = [{"id": c.id, "type": "function", "function": {"name": c.name, "arguments": _storable(c.arguments)}} for c in calls]
+            self.messages.append(message)
+            blocked = ""
+            pictures: list[dict[str, Any]] = []
+            for call in calls:
+                key = f"{call.name}:{call.arguments}"
+                repeated[key] = repeated.get(key, 0) + 1
+                result, blocked = await self._run_call(call.id, call.name, call.arguments, offered, model, blocked, repeated[key])
+                self.messages.append({"role": "tool", "tool_call_id": call.id, "content": result["text"]})
+                pictures += result["images"]
+                if result.get("acted"):  # looking again after a change is no repetition
+                    acted.add(key)
+                    repeated = {k: n for k, n in repeated.items() if k in acted}
+            if pictures:  # after all results: servers expect them right behind the calls
+                self.messages.append({"role": "user", "content": pictures})
+            if max(repeated.values()) > SAME_CALL_LIMIT:
+                self._notice("warning", "同じ操作を繰り返しているため、止めました。頼み方を変えるか、続けるか選んでください。", "loop")
+                self.can_continue = True
+                return
+        self._notice("info", f"手数の上限（{cfg.max_steps} 手）に達したので、いったん止めました。「続ける」で再開できます。", "steps")
+        self.can_continue = True
+
+    def _last_assistant(self) -> dict[str, Any]:
+        return next(e for e in reversed(self.entries) if e["type"] == "assistant")
+
+    async def _ask(self, model: ModelInfo, tools: list[dict[str, Any]]) -> Reply:
+        """One model answer, streamed to the screen in small batches."""
+        entry = self._add("assistant", text="", thinking="", done=False)
+        waiting: dict[str, str] = {"text": "", "thinking": ""}
+        last = [time.monotonic()]
+
+        def flush() -> None:
+            for kind, piece in waiting.items():
+                if piece:
+                    entry[kind] += piece
+                    self.hub.publish("chat_delta", entry_id=entry["id"], kind=kind, piece=piece)
+                    waiting[kind] = ""
+            last[0] = time.monotonic()
+
+        def on_delta(kind: str, piece: str) -> None:
+            waiting[kind] += piece
+            if time.monotonic() - last[0] > FLUSH_SECONDS:
+                flush()
+
+        limit = self.llm.context_of(model)
+        fixed = estimate_tokens(tools)
+        reply = None
+        for attempt, share in enumerate((0.62, 0.35)):
+            messages = [{"role": "system", "content": chat_system(self._config().system_prompt)}, *self._fitted(int(limit * share) - fixed)]
+            self.context_note = {"used": message_tokens(messages) + fixed, "limit": limit}
+            self._status()
+            try:
+                reply = await self.llm.chat(messages, tools=tools or None, on_delta=on_delta)
+                break
+            except LLMError as exc:
+                if exc.code != "context" or attempt:
+                    raise
+        flush()
+        assert reply is not None
+        self._update(entry, text=reply.text, thinking=reply.thinking, done=True)
+        return reply
+
+    def _fitted(self, room: int) -> list[dict[str, Any]]:
+        """The conversation, shortened from the oldest end until it fits. The stored one stays whole."""
+        messages: list[dict[str, Any]] = []
+        for m in self.messages:
+            if messages and messages[-1]["role"] == m["role"] == "user":  # many models insist on taking turns
+                messages[-1]["content"] = _joined(messages[-1]["content"], m["content"])
+            else:
+                messages.append(dict(m))
+        room = max(room, 400)
+
+        def too_long() -> bool:
+            return message_tokens(messages) > room
+
+        if too_long():  # 1. old pictures and old tool results
+            old = [i for i, m in enumerate(messages) if m["role"] == "tool" or isinstance(m["content"], list)][:-2]
+            for i in old:
+                if not too_long():
+                    break
+                if isinstance(messages[i]["content"], list):
+                    messages[i]["content"] = "（以前に見た静止画は省略）"
+                elif len(messages[i]["content"]) > 160:
+                    messages[i]["content"] = json.dumps({"note": "古い結果は省略しました。必要なら、もう一度ツールで確認してください。"}, ensure_ascii=False)
+        dropped = False
+        while too_long():  # 2. whole earlier exchanges, always from one user message to the next
+            starts = [i for i, m in enumerate(messages) if m["role"] == "user" and (i == 0 or messages[i - 1]["role"] == "assistant")]
+            if len(starts) < 2:
+                break
+            messages, dropped = messages[starts[1] :], True
+        while too_long():  # 3. earlier steps of the current request, keeping the request itself
+            steps = [i for i, m in enumerate(messages) if m["role"] == "assistant"]
+            if len(steps) < 3:
+                break
+            messages, dropped = [messages[0], *messages[steps[1] :]], True
+        if dropped and messages and isinstance(messages[0]["content"], str):
+            messages[0]["content"] = f"（これより前のやり取りは、長さの都合で省略しています）\n{messages[0]['content']}"
+        return messages
+
+    # -- one tool call -----------------------------------------------------------------------------
+
+    async def _run_call(self, call_id: str, name: str, raw: str, offered: dict[str, ToolInfo], model: ModelInfo, blocked: str, times: int) -> tuple[dict[str, Any], str]:
+        """Returns the result for the model, and the reason why later changes must not run.
+
+        The model planned all calls of one answer at once. When any of them did not work, the
+        ones behind it may rest on something that never happened.
+        """
+
+        def failed(text: str) -> dict[str, Any]:
+            return {"text": json.dumps({"ok": False, "error": text}, ensure_ascii=False), "images": []}
+
+        info = offered.get(name)
+        if info is None:
+            self._add("tool", call=call_id, name=name, title=label_of(name), risk=READ, state="failed", rows=[], warnings=[], summary="使えないツールです。")
+            return failed(f"「{name}」というツールは使えません。使えるもの: {', '.join(offered)}"), blocked or "使えないツールの指示があった"
+        arguments, problem = read_arguments(raw, info.schema)
+        risk = risk_of(name, arguments, info)
+        about = explain(name, arguments or {}, self.book)
+        entry = self._add("tool", call=call_id, name=name, risk=risk, risk_label=RISK_LABELS[risk], state="preparing", summary="", raw=raw, **about)
+        changes = risk not in (READ, VIEW)
+        if arguments is None:
+            self._update(entry, state="failed", summary=problem)
+            return failed(problem), blocked or "引数を読めない操作があった"
+        if blocked and changes:
+            self._update(entry, state="skipped", summary=f"実行していません（{blocked}ため）。")
+            return failed(f"{blocked}ため、この変更は実行していません。状況を確かめてから、やり直してください。"), blocked
+        if times > SAME_CALL_LIMIT:
+            self._update(entry, state="skipped", summary="同じ操作の繰り返しのため、実行していません。")
+            return failed("同じ操作を繰り返しています。別の方法を考えるか、ユーザーに相談してください。"), blocked or "同じ操作の繰り返しがあった"
+
+        if outdated(name, self.primary.server_version):
+            text = f"つながっている davinci-resolve-mcp は古い版（{self.primary.server_version}）で、リンクしたクリップが予告と違う長さになるため、実行していません。「設定」の「つなぎ直す」を押すか、サーバーを新しい版にしてください。"
+            self._update(entry, state="failed", summary=text)
+            return failed(text), "前の操作を実行できなかった"
+
+        if name in STUDIO:
+            shown = await self.studio.explain(name, arguments)
+            if shown is not None:
+                self._update(entry, rows=shown["rows"] or entry["rows"], warnings=shown["warnings"], keeps=shown["keeps"])
+                if shown["errors"]:
+                    text = " ".join(shown["errors"])
+                    self._update(entry, state="failed", summary=text)
+                    return failed(text), "タイムラインを作成できなかった"
+        where = await self._target() if changes else None
+        sent, ahead, unsure = {**without_added(name, arguments), **SETTLED.get(name, {})}, None, ""
+        if where and name not in STUDIO:
+            # Say what will happen around the clips as they are now, and let the window point at them.
+            refusal = "" if where["key"][1] or name not in FORESEEN else "開いているタイムラインがありません。timeline_switch で開いてから、やり直してください。"
+            if name in FORESEEN and not refusal:
+                ahead = await self._look_ahead(name, arguments)
+                unsure = "" if ahead else "タイムラインを読み取れないため、ほかのクリップにどう影響するかを確かめられません。Resolve の画面で確かめてから許可してください。"
+            elif name == "timeline_create":
+                refusal = await self._unfit_for_new(arguments)
+            known = await self._known(arguments["clips"]) if name.startswith("mediapool_") and arguments.get("clips") else []
+            about = explain(name, arguments, self.book)
+            if name == "mediapool_delete_clips":
+                _tell_losses(about, known)
+            if ahead:
+                sent, refusal, risk = ahead.send, ahead.refusal, DANGER if ahead.hit else risk
+                about["rows"], about["warnings"] = ahead.dress(about["rows"]), [*about["warnings"], *ahead.warnings]
+            items, hits = [*item_ids(arguments), *(ahead.along if ahead else [])], ahead.hit if ahead else []
+            self._update(entry, target=where["label"], items=items, hits=hits, risk=risk, risk_label=RISK_LABELS[risk], **about)
+            if refusal:
+                self._update(entry, state="failed", summary=refusal)
+                return failed(refusal), "前の操作を実行できなかった"
+        elif changes and name not in STUDIO:
+            unsure = "いま開いているタイムラインを、アプリからは確認できません。Resolve の画面で確かめてから許可してください。"
+        if name == "edit_playhead" and (problem := await self._aim(entry, arguments, sent)):
+            self._update(entry, state="failed", summary=problem)
+            return failed(problem), blocked
+        if unsure:
+            if any(key.endswith("_tc") for key in arguments.keys() - sent.keys()):
+                text = "タイムラインを読み取れないため、タイムコードでは位置を指定できません。何も実行していません。"
+                self._update(entry, state="failed", summary=text)
+                return failed(text), "前の操作を実行できなかった"
+            self._update(entry, warnings=[*entry["warnings"], unsure])
+
+        if needs_approval(risk, self._config().approval_mode) or unsure:
+            future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+            self._approvals[entry["id"]] = future
+            self._update(entry, state="waiting")
+            self.hub.attention()
+            approved = await future
+            if not approved:
+                self._update(entry, state="denied", summary="許可しなかったため、実行していません。")
+                return failed("ユーザーが許可しませんでした。別の案を出すか、どうしたいかを尋ねてください。"), "前の操作が許可されなかった"
+            self._update(entry, state="preparing")  # the last checks take a moment, and the buttons mean nothing any more
+
+        started = time.monotonic()
+        found = None
+        limit = max(500, int(self.llm.context_of(model) * 0.18))
+        if name in STUDIO or risk == READ:
+            self._update(entry, state="running")
+            result = await (self.studio.call(name, arguments, limit) if name in STUDIO else self.primary.call(name, sent))
+        else:
+            if self.api.writing.locked():
+                self._update(entry, state="preparing", summary="ほかの変更が終わるのを待っています。")
+            async with self.api.writing:
+                # Only from here on nobody else in this app can open another timeline.
+                if where and (moved := await self._moved(where)):
+                    self._update(entry, state="skipped", summary=moved)
+                    return failed(moved), "対象のタイムラインが変わった"
+                before = await self._picture_of_timeline(links=ahead is not None) if changes else None
+                if ahead and not (before and before["format"] and ahead.again(Board(before)) == ahead):
+                    text = "確認した後にタイムラインが変わったため、実行していません。"
+                    self._update(entry, state="skipped", summary=text)
+                    return failed(f"{text}いまの状態を確かめてから、やり直してください。"), "タイムラインが変わった"
+                self._update(entry, state="running", summary="")
+                started = time.monotonic()
+                result = await self.primary.call(name, sent)
+                if changes:
+                    await asyncio.sleep(SETTLE)
+                after = await self._picture_of_timeline() if before else None
+                found = differences(before, after) if before and after else None
+                if not found and name not in SHOWS:
+                    found = None  # colours, names and the like are not compared
+        if not result.ok and "NoneType" in result.error:  # the server stumbled over the nothing that Resolve returned
+            result = ToolResult(False, error="Resolve がこの操作を受け付けませんでした。位置がふさがっていないか、トラックや素材があるかを確かめてください。")
+        if name in ("edit_playhead", "resolve_get_status", "timeline_get_overview"):
+            result.data = in_frames(result.data, await self._open_format())
+        self.book.learn(result.data)
+        body: dict[str, Any] = {"ok": result.ok}
+        if result.error:
+            body["error"] = result.error[:800]
+        data = result.data
+        if isinstance(data, dict):
+            data = {k: v for k, v in data.items() if k not in ("ok", "error", "report")}
+        if data not in (None, "", {}, []):
+            body["result"] = data
+        if found is not None:
+            body["changed"] = found or ["タイムラインに変化はありませんでした"]
+        text = compact(body, limit, REST.get(name, ""))
+        self._finish(entry, result, found, time.monotonic() - started, text)
+        if changes or risk == VIEW:
+            await self.api.refresh()
+        images = self._images_for(model, result)
+        return {"text": text, "images": images, "acted": result.ok and risk != READ}, blocked if result.ok else blocked or "前の操作が失敗した"
+
+    def _finish(self, entry: dict[str, Any], result: ToolResult, found: list[str] | None, seconds: float, text: str) -> None:
+        report = result.data.get("report") if isinstance(result.data, dict) else None
+        state = "done" if result.ok else "uncertain" if result.uncertain else "failed"
+        summary, told = "" if result.ok else result.error, ""
+        if not result.ok and result.data is not None and entry["name"] not in STUDIO:  # so these are not the app's own words
+            summary, told = setback(result.data, found, entry["risk"] == READ), error_text(result.data)
+        if report is not None:
+            summary = f"「{report['timeline']['name']}」を作成し、数値を照合しました。" if report["ok"] else "作成しましたが、予定と違うところがあります。"
+        elif result.ok and found is not None and not found:
+            summary = "成功と返りましたが、タイムラインに変化はありません。"
+        images = [{"mime": i["mime"], "data": i["data"], "label": i.get("label", "")} for i in result.images[:6]]
+        self._update(entry, state=state, summary=summary[:600], told=told[:800], changes=found, report=report, images=images, seconds=round(seconds, 1), result=text)
+
+    def _images_for(self, model: ModelInfo, result: ToolResult) -> list[dict[str, Any]]:
+        if not result.images:
+            return []
+        if not self.llm.sees_pictures(model):
+            return []
+        parts: list[dict[str, Any]] = [{"type": "text", "text": "ツールが取り出した静止画です。"}]
+        for image in result.images[:6]:
+            parts.append({"type": "text", "text": image.get("label", "静止画")})
+            parts.append({"type": "image_url", "image_url": {"url": f"data:{image['mime']};base64,{image['data']}"}})
+        return parts
+
+    # -- what really changed ---------------------------------------------------------------------------
+
+    async def _target(self) -> dict[str, Any] | None:
+        """Project and timeline that a change would go to."""
+        pulse = await self.api.refresh() if self.api.available else None
+        if not pulse or not pulse.get("project"):
+            return None
+        timeline = pulse.get("timeline") or {}
+        name = timeline.get("name") or "（タイムラインなし）"
+        return {"key": (pulse["project"]["id"], timeline.get("id")), "name": name, "label": f"{pulse['project']['name']} ／ {name}"}
+
+    async def _moved(self, where: dict[str, Any]) -> str:
+        """Why a change must not run any more: another timeline is open, or nobody can tell."""
+        now = await self._target()
+        if now is None:
+            return "開いているタイムラインを確かめられなくなったため、実行していません。"
+        if now["key"] != where["key"]:
+            return f"開いているタイムラインが「{where['name']}」から「{now['name']}」に変わったため、実行していません。"
+        return ""
+
+    async def _look_ahead(self, name: str, arguments: dict[str, Any]) -> Forecast | None:
+        """What a change will do to the open timeline. None when that cannot be told."""
+        state = await self._picture_of_timeline(links=True)
+        if state is None or not state["format"]:
+            return None
+        board = Board(state)
+        self.book.names.update({key: board.place(key) for key in board.clips})
+        material: list[Clip | None] = []
+        if name == "edit_add_clips":
+            try:
+                material = await self._material(arguments["clips"])
+            except ScriptFailure:
+                return None
+        return foresee(name, arguments, board, material)
+
+    async def _material(self, refs: list[str]) -> list[Clip | None]:
+        found = await self.api.find_clips((self.api.pulse or {})["project"]["id"], refs)
+        self.book.names.update({clip.id: clip.name for clip in found if clip})
+        return found
+
+    async def _known(self, refs: list[str]) -> list[Clip]:
+        """What the media pool says about these. Learns their names on the way."""
+        try:
+            return [clip for clip in await self._material(refs) if clip]
+        except ScriptFailure:
+            return []
+
+    async def _unfit_for_new(self, arguments: dict[str, Any]) -> str:
+        """Why the clips must not go on the new timeline: it runs at the given rate, or at the project's."""
+        rate = arguments.get("fps") or (((self.api.pulse or {}).get("project") or {}).get("format") or {}).get("fps")
+        if not arguments.get("clips") or not rate:
+            return ""
+        try:
+            fmt = Format(Rate.parse(rate), 1920, 1080)
+            return next((text for clip in await self._material(arguments["clips"]) if clip and (text := unfit(clip, fmt))), "")
+        except (ScriptFailure, ValueError) as exc:
+            return str(exc)
+
+    async def _open_format(self) -> Format | None:
+        timeline = ((await self.api.refresh() if self.api.available else None) or {}).get("timeline") or {}
+        return Format.from_dict(timeline["format"]) if timeline.get("format") else None
+
+    async def _aim(self, entry: dict[str, Any], arguments: dict[str, Any], sent: dict[str, Any]) -> str:
+        """Puts the place for the playhead into `sent` in the form that Resolve takes. Returns a problem, if any."""
+        timeline = ((await self.api.refresh() if self.api.available else None) or {}).get("timeline") or {}
+        if not timeline.get("format"):
+            return ""
+        try:
+            aimed, shown = playhead(arguments, timeline)
+        except ValueError as exc:
+            return str(exc)
+        if shown:
+            sent.clear()
+            sent.update(aimed)
+            self._update(entry, rows=[{"key": "to", "label": "位置", "value": shown}])
+        return ""
+
+    async def _picture_of_timeline(self, *, links: bool = False) -> dict[str, Any] | None:
+        if not self.api.available or not (self.api.pulse or {}).get("timeline"):
+            return None
+        try:
+            project_id = self.api.pulse["project"]["id"]  # type: ignore[index]
+            items = await self.api.timeline_items(project_id, None, links=links)
+            return None if items["truncated"] else items
+        except ScriptFailure:
+            return None
+
+
+def _tell_losses(about: dict[str, Any], clips: list[Clip]) -> None:
+    """What goes besides the entries themselves when these are deleted from the media pool."""
+    edits = [clip.name for clip in clips if clip.raw.get("is_timeline")]
+    used = [f"{clip.name}（{clip.raw['usage']} か所）" for clip in clips if clip.raw.get("usage") not in (None, "", "0")]
+    if edits:
+        about["rows"].append({"key": "edits", "label": "このうちタイムライン", "value": "\n".join(edits)})
+        about["warnings"].append("素材ではなく、タイムラインが含まれます。消すと、その編集の内容がなくなります。")
+    if used:
+        about["rows"].append({"key": "used", "label": "タイムラインで使用中", "value": "\n".join(used)})
+        about["warnings"].append("タイムラインで使っている素材が含まれます。消すと、そのクリップは「メディア オフライン」になります。")
+
+
+def _storable(arguments: str) -> str:
+    """Arguments for the stored conversation. Servers parse them again and refuse broken ones."""
+    try:
+        if isinstance(json.loads(arguments or "{}"), dict):
+            return arguments or "{}"
+    except ValueError:
+        pass
+    return json.dumps({"unreadable": arguments[:300]}, ensure_ascii=False)
+
+
+def _joined(first: Any, second: Any) -> Any:
+    """Two user messages as one. Pictures make a message a list of parts."""
+    if isinstance(first, str) and isinstance(second, str):
+        return f"{first}\n\n{second}"
+    parts = lambda c: [{"type": "text", "text": c}] if isinstance(c, str) else c  # noqa: E731
+    return [*parts(first), *parts(second)]

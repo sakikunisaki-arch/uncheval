@@ -1,0 +1,5 @@
+* text=auto eol=lf
+
+# 日本語版 Windows の文字コードと改行のまま残します
+*.bat -text
+*.ico binary

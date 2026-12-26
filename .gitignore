@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+
+# start_win.bat が作るショートカット。この PC のフォルダーの場所が入ります
+*.lnk
+
+# 手元の確認の記録
+docs/review-*
