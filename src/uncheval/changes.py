@@ -219,6 +219,8 @@ def unfit(clip: Clip, fmt: Format) -> str:
     """
     if not clip.rate_known:
         return f"「{clip.name}」の fps を読み取れないため、{fmt.scan_label} のタイムラインに合うかを確かめられません。メディア オフラインになっていないかなど、Resolve の画面で素材を確かめてください。何も実行していません。"
+    if clip.still:  # nobody has seen what Resolve does with one, and how long it gets is not known before
+        return f"「{clip.name}」は静止画です。静止画の配置と移動は、実際の Resolve で確かめられていないため、チャットからはできません。Resolve の画面で行ってください。何も実行していません。"
     whole = clip.rate.is_whole
     if clip.rateless or whole == fmt.rate.is_whole:
         return ""
@@ -497,7 +499,7 @@ def _add(args: dict[str, Any], board: Board, out: Forecast, material: list[Clip 
     out.send["record_frame"] = at
     out.rows["to"] = ("位置", f"{board.at(at)}{behind}")
 
-    end = at + sum(length or board.unit for length in lengths)
+    end = at + sum(lengths)
     if taken := [key for track in tracks for key in board.under(track, at, end)]:
         first = min(board.clips[key][1]["start"] for key in taken)
         out.refusal = f"{board.at(at)} – {board.at(end)} には {_named(taken, board)} があるため、置けません。上書きはしません。"
@@ -509,16 +511,9 @@ def _add(args: dict[str, Any], board: Board, out: Forecast, material: list[Clip 
             out.refusal += "映像だけなら、media_type を video にすると置けます。"
         out.refusal += "何も実行していません。"
         return
-    following = min((row["start"] for track in tracks for row in board.tracks.get(track, []) if row["type"] != "transition" and row["start"] > at), default=None)
-    if following is not None and "source_end_frame" not in out.send and any(clip.marked for clip in known[:-1]):
+    more = any(row["start"] > at for track in tracks for row in board.tracks.get(track, []) if row["type"] != "transition")
+    if more and "source_end_frame" not in out.send and any(clip.marked for clip in known[:-1]):
         out.refusal = "イン点・アウト点の付いた素材を続けて置けるのは、後ろに何もない位置だけです。1本ずつ位置を指定してください。何も実行していません。"
-        return
-    if None in lengths and following is not None:
-        still = next(clip.name for clip, length in zip(known, lengths, strict=True) if length is None)
-        out.refusal = (
-            f"「{still}」は静止画です。置いたときの長さは Resolve の設定で決まり、先に確かめられないため、後ろにクリップがある位置（次のクリップまで {board.length(following - at)}）には置けません。"
-            "後ろに何もない位置に置き、長さを決めてから動かしてください。何も実行していません。"
-        )
 
 
 def _tracks_for(clip: Clip, index: int, media_type: str | None) -> list[str]:
@@ -527,8 +522,8 @@ def _tracks_for(clip: Clip, index: int, media_type: str | None) -> list[str]:
     return video + [f"audio{index + n}" for n in range(clip.sound_tracks) if media_type != "video"]
 
 
-def _source_range(args: dict[str, Any], board: Board, out: Forecast, known: list[Clip]) -> list[int | None]:
-    """Checks which part of the material is asked for. Returns the room that it needs on the timeline, None where unknown.
+def _source_range(args: dict[str, Any], board: Board, out: Forecast, known: list[Clip]) -> list[int]:
+    """Checks which part of the material is asked for. Returns the room that it needs on the timeline.
 
     Resolve drops what is left of a frame at the end. Here it is rounded up, so that not even that much overlaps.
     """
@@ -538,15 +533,9 @@ def _source_range(args: dict[str, Any], board: Board, out: Forecast, known: list
     if (args.get("source_start_tc") or args.get("source_end_tc")) and len(known) != 1:
         out.refusal = "素材のタイムコードは、素材を1本だけ置くときに使えます。何も実行していません。"
         return []
-    lengths: list[int | None] = []
+    lengths: list[int] = []
     shown = []
     for clip in known:
-        if clip.still:
-            lengths.append(None)
-            shown.append("静止画（長さは Resolve の設定どおり）")
-            if given:
-                out.warnings.append("静止画には、使う範囲の指定は効きません。長さは、置いた後にトリムで変えられます。")
-            continue
         if clip.frames < 1:
             out.refusal = f"「{clip.name}」の長さを読み取れないため、置く先が全部空いているかを確かめられません。Resolve の画面で素材を確かめてください。何も実行していません。"
             return []

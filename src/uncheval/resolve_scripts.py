@@ -111,6 +111,14 @@ def marks(c):
     except Exception:
         return {}
 
+def lasts(d):
+    # Film and sound. Nothing else is asked for tracks, ranges, fields or speech, which it cannot have:
+    # Resolve 21.1.2 quit once while a script was dealing with stills.
+    try:
+        return int(float(d["frames"] or 0)) > 1 or d["audio_channels"] not in ("", "0")
+    except ValueError:
+        return False
+
 def restore_project(before):
     # Importing a timeline can change settings of the whole project. Put every value back.
     def diff():
@@ -208,18 +216,20 @@ for f, p in folders():
         path = p
         break
 d = clip_info(c, path)
-d["audio_mapping"] = audio_mapping(c)
-# Resolve addresses interlaced clips by field. One index past the last frame tells which unit applies.
-d["counts_fields"] = False
-try:
-    n = int(float(d["frames"] or 0))
-    if n and d["resolution"]:
-        probe = c.ExportFrame(n, {"outputType": "encodedString", "encodedImageFormat": "jpg", "maxDimension": 16})
-        d["counts_fields"] = bool((probe or {}).get("success"))
-except Exception:
-    pass
-segments = (c.GetTranscription() or {}).get("segments") or []
-d["transcript"] = {"segments": len(segments), "language": text((c.GetTranscription() or {}).get("language")) if segments else ""}
+d.update({"audio_mapping": {}, "counts_fields": False, "transcript": {"segments": 0, "language": ""}})
+if lasts(d):
+    d["audio_mapping"] = audio_mapping(c)
+    # Resolve addresses interlaced clips by field. One index past the last frame tells which unit applies.
+    try:
+        n = int(float(d["frames"] or 0))
+        if n and d["resolution"]:
+            probe = c.ExportFrame(n, {"outputType": "encodedString", "encodedImageFormat": "jpg", "maxDimension": 16})
+            d["counts_fields"] = bool((probe or {}).get("success"))
+    except Exception:
+        pass
+    segments = (c.GetTranscription() or {}).get("segments") or []
+    if segments:
+        d["transcript"] = {"segments": len(segments), "language": text((c.GetTranscription() or {}).get("language"))}
 result = d
 """
 
@@ -240,10 +250,12 @@ for f, path in folders():
 result = []
 for r in A["refs"]:
     found = by_id.get(r) or by_name.get(r) or by_small.get(r.lower()) or []
-    if len(found) == 1:
-        result.append(dict(clip_info(*found[0]), audio_mapping=audio_mapping(found[0][0]), marks=marks(found[0][0])))
-    else:
+    if len(found) != 1:
         result.append(None)
+        continue
+    c, path = found[0]
+    d = clip_info(c, path)
+    result.append(dict(d, audio_mapping=audio_mapping(c), marks=marks(c)) if lasts(d) else d)
 """
 
 TRANSCRIPT = r"""

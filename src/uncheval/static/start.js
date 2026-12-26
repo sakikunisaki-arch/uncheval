@@ -78,7 +78,7 @@ export function startPage(area, kind, signal) {
       const path = clip.folder.join(" / ");
       if (path !== folder) rows.push(h("h2", { class: "bin" }, path || "マスター"));
       folder = path;
-      const why = clip.unusable ? "形式を読めない素材" : !clip.format ? "映像なし" : "";
+      const why = clip.unusable ? "形式を読めない素材" : !clip.format ? "映像なし" : clip.frames === 1 ? "静止画" : "";
       const on = chosen.has(clip.id);
       rows.push(h("button", { type: "button", class: `clip ${on ? "on" : ""}`, role: "option", "aria-selected": String(on), disabled: Boolean(why), data: { focus: clip.id }, title: clip.name, onclick: (event) => pick(clip, event.ctrlKey || event.metaKey) },
         h("span", { class: "clip-name" }, clip.name),

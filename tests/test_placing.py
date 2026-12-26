@@ -9,6 +9,7 @@ import asyncio
 from uncheval.config import AppConfig
 from uncheval.mcp_bridge import ToolResult
 from uncheval.resolve_scripts import FIND_CLIPS, TIMELINE_ITEMS
+from uncheval.timecode import Rate
 from uncheval.tool_policy import ALWAYS_ASKED
 
 from .fakes.fake_resolve import Clip, Item, Sound
@@ -115,6 +116,15 @@ class PlaceTest(PlacingCase):
                     self.assertEqual((self.item(1).start, self.item(1).end), (args["record_frame"], args["record_frame"] + frames * frame), why)
                 else:
                     await self.refused(name, args, "上書きはしません", why)
+
+    async def test_several_in_a_row(self):
+        """They need the room of all of them together. Each of these would fit alone."""
+        for frames, fits in ((30, True), (31, False)):
+            self.ready()
+            self.clear(1)
+            args = {"clips": [PROGRAMME, PROGRAMME], "record_frame": self.first + 120, "source_start_frame": 0, "source_end_frame": frames}
+            await (self.allowed("edit_add_clips", args) if fits else self.refused("edit_add_clips", args, "上書きはしません"))
+            self.assertEqual(len(self.timeline.video[0]), 5 + 2 * fits)
 
     async def test_one_frame_too_far(self):
         """The same for moving. Here Resolve would overwrite the other clip without a word."""
@@ -277,14 +287,35 @@ class RateTest(PlacingCase):
         return answer
 
     async def test_material_without_a_rate_of_its_own(self):
-        """Sound files and stills go anywhere. Resolve gives the rate of the project for them, which is 24 here."""
+        """Sound files go anywhere. Resolve gives the rate of the project for them, which is 24 here."""
         self.ready()
         project = self.resolve.open
-        project.pool.root.clips += [Clip("題字.png", "24", 1, "00:00:00:00", (1920, 1080), audio=()), Sound(project, "曲.wav", "2")]
-        self.source("曲.wav").rate = self.source("題字.png").rate
+        project.pool.root.clips.append(Sound(project, "曲.wav", "2"))
+        self.source("曲.wav").rate = Rate.parse("24")
         await self.allowed("edit_add_clips", {"clips": ["曲.wav"], "record_frame": self.first + 900})
-        await self.allowed("edit_add_clips", {"clips": ["題字.png"], "record_frame": self.first + 1200})
         await self.allowed("edit_move_clip", {"item_id": self.timeline.audio[0][-1].uid, "start_frame": self.first + 1100})
+
+    async def test_stills(self):
+        """Nobody has seen yet what Resolve does with them. It quit once while a script dealt with some, so they are asked for nothing special either."""
+        for fps in ("24", "29.97"):  # the rate of the timeline does not make them fit
+            self.ready()
+            still, asked = Clip("題字.png", fps, 1, "00:00:00:00", (1920, 1080), audio=()), []
+            for name in ("GetAudioMapping", "GetMarkInOut", "ExportFrame", "GetTranscription"):
+                setattr(still, name, lambda *_, name=name: asked.append(name))
+            self.resolve.open.pool.root.clips.append(still)
+            lying = Item("video", still, self.first + 900, self.first + 960, 0, 60)
+            lying.timeline = self.timeline
+            self.timeline.video[0].append(lying)
+            for tool, args in (
+                ("edit_add_clips", {"clips": [still.name], "record_frame": self.first + 1200}),
+                ("edit_add_clips", {"clips": [still.name], "record_frame": self.first + 1200, "source_start_frame": 0, "source_end_frame": 48, "media_type": "video"}),
+                ("edit_add_clips", {"clips": [PROGRAMME, still.uid], "record_frame": self.first + 1200, "source_start_frame": 0, "source_end_frame": 48}),
+                ("edit_move_clip", {"item_id": lying.uid, "start_frame": self.first + 1200}),
+                ("timeline_create", {"name": "題字だけ", "clips": [still.name], "fps": float(fps)}),
+                ("studio_build_timeline", {"clip_id": still.uid, "name": "題字だけ", "cuts": [{"start_tc": "00:00:00:00", "end_tc": "00:00:00:01"}]}),
+            ):
+                await self.refused(tool, args, "は静止画です", (fps, tool))
+            self.assertEqual(asked, [], fps)
 
     async def test_titles(self):
         """Standard ones run at the rate of the timeline. Text+ looks like a clip whose material is lost, and nobody can tell."""
@@ -528,6 +559,10 @@ class NewTimelineTest(PlacingCase):
             await self.refused("timeline_create", {"name": "新", **args}, words)
         RateTest.without_rate(self, PROGRAMME, "")
         await self.refused("timeline_create", {"name": "新", "clips": [PROGRAMME], "fps": 29.97}, "fps を読み取れない")
+
+    async def test_a_name_that_is_taken(self):
+        self.ready()
+        await self.refused("studio_build_timeline", {"clip_id": self.source(PROGRAMME).uid, "name": self.timeline.name, "cuts": [{"start_tc": "01:00:00;00", "end_tc": "01:00:02;00"}]}, "すでに")
 
     async def test_nothing_to_read_it_with(self):
         self.ready()

@@ -91,8 +91,8 @@ class Clip:
 
     @property
     def rateless(self) -> bool:
-        """Stills and sound files. Resolve gives the frame rate of the project for them, which says nothing about them."""
-        return self.still or self.format is None and not self.raw.get("frames") and not self.raw.get("codec")
+        """A sound file. Resolve gives the frame rate of the project for it, which says nothing about it."""
+        return self.format is None and not self.raw.get("frames") and not self.raw.get("codec")
 
     @property
     def timeline_rates(self) -> list[str]:
@@ -118,7 +118,7 @@ class Clip:
         """Whether `sound_tracks` is certain. Material that says nothing about its sound may have some."""
         mapping = self.raw.get("audio_mapping") or {}
         silent = str(self.raw.get("audio_channels") or "").strip() == "0" or (mapping.get("embedded_audio_channels") == 0 and not mapping.get("linked_audio"))
-        return bool(self._sounds) or silent or self.still
+        return bool(self._sounds) or silent
 
     @property
     def marked(self) -> bool:

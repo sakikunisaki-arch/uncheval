@@ -23,7 +23,9 @@ class ForecastCase(AgentCase):
 
     async def foresee(self, name, **args):
         material = await self.api.find_clips(await self.api.project_id(), args["clips"]) if "clips" in args else []
-        return foresee(name, args, await self.board(*[args["item_id"]] if name == "edit_move_clip" else []), material)
+        told = foresee(name, args, await self.board(*[args["item_id"]] if name == "edit_move_clip" else []), material)
+        self.assertEqual("何も実行していません" in told.refusal, bool(told.refusal), "a refusal says that nothing was done")
+        return told
 
     def act(self, name, args):
         return self.connection.handlers[name][1](**args)
@@ -393,31 +395,26 @@ class ForecastTest(ForecastCase):
         told = await self.foresee("edit_add_clips", clips=[PROGRAMME])
         self.assertEqual((told.refusal, told.send["record_frame"], told.rows["to"][1]), ("", timeline.first, "01:00:00;00（先頭）"))
 
-    async def test_stills_and_sound_files(self):
-        """A still is as long as the settings of Resolve say. A sound file has a length, in the rate of the project."""
+    async def test_sound_files(self):
+        """They have a length, in the rate of the project."""
         self.studio()
         timeline = broadcast_timeline(self.resolve)
-        root = self.resolve.open.pool.root
-        root.clips += [Clip("テロップ.png", "24", 1, "00:00:00:00", (1920, 1080), audio=()), Sound(self.resolve.open, "曲.wav", "10")]
-        for name, more, track in (("テロップ.png", {}, "V1"), ("曲.wav", {}, "A1")):
-            told = await self.foresee("edit_add_clips", clips=[name])
-            self.assertEqual((told.refusal, told.warnings, told.rows["track_index"][1]), ("", [], track))
-            told = await self.foresee("edit_add_clips", clips=[name], record_frame=timeline.first + 60)
-            self.assertIn("置けません", told.refusal)
+        self.resolve.open.pool.root.clips.append(Sound(self.resolve.open, "曲.wav", "10"))
+        told = await self.foresee("edit_add_clips", clips=["曲.wav"])
+        self.assertEqual((told.refusal, told.warnings, told.rows["track_index"][1]), ("", [], "A1"))
+        told = await self.foresee("edit_add_clips", clips=["曲.wav"], record_frame=timeline.first + 60)
+        self.assertIn("置けません", told.refusal)
         self.clear(1)
         gap = {"record_frame": timeline.first + 120}
-        for clips in (["テロップ.png"], ["テロップ.png", "テロップ.png"]):
-            self.assertIn('次のクリップまで 2"00）には置けません', (await self.foresee("edit_add_clips", clips=clips, **gap)).refusal, "nobody knows how long it gets")
-        told = await self.foresee("edit_add_clips", clips=["テロップ.png"], source_start_frame=0, source_end_frame=48)
-        self.assertEqual((told.refusal, "範囲の指定は効きません" in "".join(told.warnings)), ("", True))
         told = await self.foresee("edit_add_clips", clips=["曲.wav"], **gap)
         self.assertIn('空いているのは 01:00:04;00 まで（2"00）', told.refusal, "ten seconds do not fit into two")
         told = await self.foresee("edit_add_clips", clips=["曲.wav"], **gap, source_start_tc="00:00:03:00", source_end_tc="00:00:05:00")
         self.assertEqual((told.refusal, told.warnings, told.rows["range"][1]), ("", [], '00:00:03:00 – 00:00:05:00（2"00）'))
         self.assertEqual((told.send["source_start_frame"], told.send["source_end_frame"]), (72, 120))
         self.assertIn("範囲を外れて", (await self.foresee("edit_add_clips", clips=["曲.wav"], **gap, source_start_tc="00:00:10:12")).refusal)
-        self.assertIn("音声がありません", (await self.foresee("edit_add_clips", clips=["テロップ.png"], media_type="audio")).refusal)
         self.assertIn("映像がありません", (await self.foresee("edit_add_clips", clips=["曲.wav"], media_type="video")).refusal)
+        self.resolve.open.pool.root.clips.append(Clip("無音.mov", "29.97", 300, "00:00:00:00", (1920, 1080), audio=()))
+        self.assertIn("音声がありません", (await self.foresee("edit_add_clips", clips=["無音.mov"], media_type="audio")).refusal)
 
     async def test_the_length_of_a_sound_file(self):
         """Resolve writes it in the rate of the open timeline, and gives the rate of the project as that of the file.

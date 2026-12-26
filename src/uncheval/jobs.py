@@ -232,6 +232,8 @@ class Jobs:
         clip = await self.api.clip(project["id"], clip_id)
         if clip.format is None:
             raise JobError("映像のない素材は、まだ扱えません。")
+        if clip.still:
+            raise JobError("静止画は、まだ扱えません。")
         try:
             fmt = Format.from_dict(format_choice) if format_choice else clip.format
         except ValueError as exc:

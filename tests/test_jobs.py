@@ -12,6 +12,7 @@ from uncheval.mcp_bridge import ToolResult
 from uncheval.resolve_api import ScriptFailure
 from uncheval.timecode import Rate, tc_to_frames
 
+from .fakes.fake_resolve import Clip, Sound
 from .fakes.llm_server import answer_by_rule
 from .helpers import INTERVIEW, PROGRAMME, StudioCase
 
@@ -67,6 +68,16 @@ class DigestTest(StudioCase):
         self.studio()
         view = await self.finished_job("digest", by_hand=True)
         self.assertEqual((view["state"], view["error"], self.fake.requests), ("ready", None, []))
+
+    async def test_material_that_is_no_film(self):
+        self.studio()
+        project = self.resolve.open
+        project.pool.root.clips += [Clip("題字.png", "24", 1, "00:00:00:00", (1920, 1080), audio=()), Sound(project, "曲.wav", "2")]
+        for name, why in (("題字.png", "静止画は、まだ扱えません"), ("曲.wav", "映像のない素材は、まだ扱えません")):
+            for kind in ("digest", "sort"):
+                with self.assertRaisesRegex(JobError, why):
+                    await self.jobs.create(kind, self.source(name).uid, {})
+        self.assertEqual(self.jobs.list(), [])
 
     async def test_a_model_that_cannot_compose_still_gives_a_plan(self):
         self.studio(vision=False)
