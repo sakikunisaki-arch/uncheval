@@ -168,8 +168,6 @@ Resolve とのやり取りには、2つの MCP サーバーを使います。ど
 - 最後に調べてから Resolve が実行するまでの一瞬に、人が Resolve で同じ場所を変えた場合の防止。
 - チャットの会話の保存。
 
-`assets/icons` のアイコンは、まだアプリに組み込んでいません。
-
 ## データの場所
 
 `%USERPROFILE%\.uncheval`（macOS では `~/.uncheval`。「設定」→「そのほか」から開けます）
@@ -216,7 +214,7 @@ src/uncheval/
   changes.py                             チャットの変更で何が起きるかの予測と、実行後の比較
   static/                                画面
 tests/                                   偽の Resolve・MCP サーバー・LLM を使うテスト
-assets/icons/                            アイコン一式（まだアプリには組み込んでいません）
+assets/icons/                            アイコン一式（この中の .ico と同じものを、static/icon.ico として使います）
 ```
 
 テスト（Resolve も LM Studio も使いません）
