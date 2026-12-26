@@ -160,7 +160,7 @@ def preview(cuts: list[Any], clip: Clip, fmt: Format, options: Options, existing
         off = sum(1 for m in options.marks if m.get("disable"))
         dropped = f"外す候補 {off} か所は無効クリップにして、" if off else ""
         changes.append({"label": "目印", "value": f"段階ごとに色分けし、{dropped}理由をマーカーに書く"})
-    changes.append({"label": "保存", "value": "このアプリからは保存しません。Resolve の「ライブ保存」が有効なら、作成した時点で自動的に保存されます"})
+    changes.append({"label": "保存", "value": "ライブ保存が有効だと自動保存されます。無効のときは、残すなら Resolve で保存してください"})
     keeps = [
         f"既存のタイムライン {len(existing)} 本",
         "素材のクリップとファイル",

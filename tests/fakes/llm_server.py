@@ -228,7 +228,7 @@ def _chat(messages: list[dict[str, Any]], system: str) -> dict[str, Any]:  # noq
                 wanted = [int(row[0]) for page in results for row in _rows(page.get("result", {}).get("lines", ""), 4) if "発話なし" not in row[3]]
                 return {"text": f"発話のある {len(wanted)} 行を順に並べます。", "calls": [("studio_build_timeline", {"clip_id": clip, "name": "灯台_全発話", "cuts": [{"from_line": n} for n in wanted]})]}
             return {"thinking": "導入、本人の言葉、結末、結びの順に並べます。", "text": f"導入 → 本人の言葉 → 結末 → 結び、の順に {len(wanted)} カットで作ります。", "calls": [("studio_build_timeline", {"clip_id": clip, "name": "灯台_抜粋", "cuts": [{"from_line": n} for n in wanted]})]}
-        return {"text": f"「{results[-1]['result']['timeline']}」を作成しました。数値の照合も問題ありません。\n\n既存のタイムラインは変えていません。保存はしていないので、確認してから保存してください。"}
+        return {"text": f"「{results[-1]['result']['timeline']}」を作成しました。数値の照合も問題ありません。\n\n既存のタイムラインは変えていません。ライブ保存が有効だと自動保存されます。"}
     if not done:
         return {"thinking": "状態を確かめてから答えます。", "text": "", "calls": [("studio_overview", {})]}
     found = results[0]["result"]

@@ -84,7 +84,7 @@ export function resultNotices(job) {
   const details = button("照合の内容", () => openDialog({ title: "予定と、Resolve から読み戻した数値", body: report(build), wide: true }), { small: true });
   const wrong = build.checks.filter((c) => !c.ok);
   const text = build.ok
-    ? `「${build.timeline.name}」を作成しました。Resolve から読み戻した数値は、${build.checks.length} 項目とも予定どおりです。${build.outdated ? "その後に内容が変わっています。反映するには、もう一度作成してください。" : "Resolve の「ライブ保存」が無効なら、残すときに Resolve で保存してください。"}`
+    ? `「${build.timeline.name}」を作成しました。Resolve から読み戻した数値は、${build.checks.length} 項目とも予定どおりです。${build.outdated ? "その後に内容が変わっています。反映するには、もう一度作成してください。" : "ライブ保存が有効だと自動保存されます。無効のときは、残すなら Resolve で保存してください。"}`
     : `「${build.timeline.name}」を作成しましたが、予定と違うところがあります（${wrong.map((c) => c.label).join("、")}）。`;
   return [...left, notice(build.ok ? "ok" : "error", text, [details, discard(build, "このタイムラインを削除")])];
 }
