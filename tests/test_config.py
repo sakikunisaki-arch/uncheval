@@ -1,10 +1,11 @@
 import json
 import os
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from uncheval.config import AppConfig, config_file, data_dir, is_private_host, load_config, normalize_base_url, patched, save_config
+from uncheval.config import NEIGHBOUR, AppConfig, config_file, data_dir, is_private_host, load_config, normalize_base_url, patched, save_config
 
 from .helpers import HomeCase
 
@@ -89,6 +90,45 @@ class ConfigTest(HomeCase):
             self.assertTrue(is_private_host(local), local)
         for remote in ("https://api.openai.com/v1", "http://8.8.8.8/v1", "http://localhost.example.com/v1"):
             self.assertFalse(is_private_host(remote), remote)
+
+
+class ProgramsTest(HomeCase):
+    """Where the two MCP servers are. The app starts without them."""
+
+    def put(self, *parts) -> str:
+        path = Path(*parts)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+        return str(path)
+
+    def test_the_neighbour_is_started_only_when_it_is_ready(self):
+        cfg = AppConfig(mcp_args=["--for", "a program of one's own"])
+        self.assertEqual((cfg.tools_program().command, cfg.tools_program().missing), ("", "隣のフォルダーに davinci-resolve-mcp がありません。"))
+        Path(self.beside, NEIGHBOUR).mkdir(parents=True)
+        self.assertEqual(cfg.tools_program().command, "", "another Python would not have what it needs")
+        self.assertIn(".venv がありません", cfg.tools_program().missing)
+        self.assertEqual(cfg.public_dict()["mcp_detected"], "")
+        python = self.put(self.beside, NEIGHBOUR, ".venv/Scripts/python.exe" if sys.platform == "win32" else ".venv/bin/python")
+        found = cfg.tools_program()
+        self.assertEqual((found.command, found.args, found.missing), (python, ["-m", "davinci_resolve_mcp"], ""))
+        self.assertEqual((cfg.public_dict()["mcp_detected"], cfg.mcp_command), (python, ""))
+
+    def test_a_program_of_ones_own(self):
+        usual = {"RESOLVE_SCRIPT_API": "api", "RESOLVE_SCRIPT_LIB": "usual.dll"}
+        with mock.patch("uncheval.config.detect_default_resolve_env", return_value=usual):
+            program = AppConfig(mcp_command=" server.exe ", mcp_args=["--stdio"], mcp_env={"RESOLVE_SCRIPT_LIB": "mine.dll", "EXTRA": "1"}).tools_program()
+        self.assertEqual((program.command, program.args, program.missing), ("server.exe", ["--stdio"], ""))
+        self.assertEqual(program.env, {"RESOLVE_SCRIPT_API": "api", "RESOLVE_SCRIPT_LIB": "mine.dll", "EXTRA": "1"})
+
+    def test_the_server_that_comes_with_resolve(self):
+        for platform, *place in (("win32", "ResolveMCP.exe"), ("darwin", "MacOS", "ResolveMCP"), ("darwin", "Resources", "ResolveMCP"), ("linux", "bin", "ResolveMCP"), ("linux", "ResolveMCP")):
+            with mock.patch.object(sys, "platform", platform):
+                self.assertEqual(AppConfig().official_program().command, "")
+                self.assertIn("21.1", AppConfig().official_program().missing)
+                there = self.put(self.programs, *place)
+                self.assertEqual((AppConfig().official_program().command, AppConfig().official_program().args), (there, []))
+                os.unlink(there)
+        self.assertEqual(AppConfig(official_mcp_command="other", official_mcp_args=["-x"]).official_program().args, ["-x"])
 
 
 if __name__ == "__main__":

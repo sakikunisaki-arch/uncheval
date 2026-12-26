@@ -63,7 +63,11 @@ def detect_default_resolve_env() -> dict[str, str]:
 
 
 def _programs() -> list[Path]:
-    """Where Resolve is on Windows. A 32-bit Python is told another folder for programs, so the first one counts."""
+    """Where Resolve is. A 32-bit Python on Windows is told another folder for programs, so the first one counts."""
+    if sys.platform == "darwin":
+        return [Path("/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents")]
+    if sys.platform.startswith("linux"):
+        return [Path("/opt/resolve")]
     return [Path(os.environ.get(name, "")) / "Blackmagic Design" / "DaVinci Resolve" for name in ("ProgramW6432", "ProgramFiles")]
 
 
@@ -85,14 +89,8 @@ def find_neighbour() -> Program:
 
 def detect_official_mcp_command() -> str:
     """Locate the MCP server that ships with DaVinci Resolve 21.1 and later ('' when absent)."""
-    if sys.platform == "win32":
-        candidates = [folder / "ResolveMCP.exe" for folder in _programs()]
-    elif sys.platform == "darwin":
-        app = Path("/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents")
-        candidates = [app / part / "ResolveMCP" for part in ("MacOS", "Libraries", "Applications", "Resources")]
-    else:
-        candidates = [Path("/opt/resolve/bin/ResolveMCP"), Path("/opt/resolve/ResolveMCP")]
-    return next((str(c) for c in candidates if c.is_file()), "")
+    name, parts = {"win32": ("ResolveMCP.exe", [""]), "darwin": ("ResolveMCP", ["MacOS", "Libraries", "Applications", "Resources"])}.get(sys.platform, ("ResolveMCP", ["bin", ""]))
+    return next((str(file) for folder in _programs() for part in parts if (file := folder / part / name).is_file()), "")
 
 
 class AppConfig(BaseModel):
