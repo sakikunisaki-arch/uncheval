@@ -12,8 +12,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from resolve_ai_studio.mcp_bridge import ToolInfo
-from resolve_ai_studio.timecode import frames_to_tc, tc_to_frames
+from uncheval.mcp_bridge import ToolInfo
+from uncheval.timecode import frames_to_tc, tc_to_frames
 
 from .fake_resolve import Item, Resolve
 

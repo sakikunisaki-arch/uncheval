@@ -12,8 +12,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-NAME = "Resolve AI Studio"
-APP_ID = "ResolveAIStudio.Window"
+NAME = "UnCheval"
+APP_ID = "UnCheval.Window"
 _SHELL_LINK = "00021401-0000-0000-C000-000000000046"
 _ISHELL_LINK = "000214F9-0000-0000-C000-000000000046"
 _IPROPERTY_STORE = "886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"
@@ -63,7 +63,7 @@ def create(folder: Path) -> Path:
     ctypes.oledll.ole32.CoCreateInstance(ctypes.byref(_Guid(_SHELL_LINK)), None, 1, ctypes.byref(_Guid(_ISHELL_LINK)), ctypes.byref(pointer))
     link = _Interface(pointer)
     link.call(20, text(str(Path(sys.executable).with_name("pythonw.exe"))))  # SetPath
-    link.call(11, text("-m resolve_ai_studio"))  # SetArguments
+    link.call(11, text("-m uncheval"))  # SetArguments
     link.call(9, text(str(folder.resolve())))  # SetWorkingDirectory
     link.call(7, text("DaVinci Resolve の編集をローカル LLM と進める"))  # SetDescription
     link.call(17, text(str(Path(__file__).parent / "static" / "icon.ico")), number(0))  # SetIconLocation

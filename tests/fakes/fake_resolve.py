@@ -23,7 +23,7 @@ from fractions import Fraction
 from itertools import count
 from typing import Any
 
-from resolve_ai_studio.timecode import Rate, frames_to_tc, tc_to_frames
+from uncheval.timecode import Rate, frames_to_tc, tc_to_frames
 
 _ids = count(1)
 

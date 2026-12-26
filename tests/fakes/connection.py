@@ -8,7 +8,7 @@ from typing import Any
 
 from mcp_types import CallToolResult, TextContent
 
-from resolve_ai_studio.mcp_bridge import ToolInfo, ToolResult, read_result
+from uncheval.mcp_bridge import ToolInfo, ToolResult, read_result
 
 from .fake_resolve import Resolve
 from .scripting import run_script

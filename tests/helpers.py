@@ -11,14 +11,14 @@ from typing import Any
 
 import httpx
 
-from resolve_ai_studio import agent as chat
-from resolve_ai_studio.agent import Agent
-from resolve_ai_studio.config import AppConfig
-from resolve_ai_studio.events import EventHub
-from resolve_ai_studio.jobs import Jobs
-from resolve_ai_studio.llm import LLMClient
-from resolve_ai_studio.resolve_api import Clip, ResolveApi
-from resolve_ai_studio.timecode import Rate, tc_to_frames
+from uncheval import agent as chat
+from uncheval.agent import Agent
+from uncheval.config import AppConfig
+from uncheval.events import EventHub
+from uncheval.jobs import Jobs
+from uncheval.llm import LLMClient
+from uncheval.resolve_api import Clip, ResolveApi
+from uncheval.timecode import Rate, tc_to_frames
 
 from .fakes.connection import FakeConnection
 from .fakes.fake_resolve import Timeline, demo
@@ -32,15 +32,15 @@ class HomeCase(unittest.TestCase):
     """Settings, jobs and logs go to a temporary folder. The user's own are never touched."""
 
     def setUp(self) -> None:
-        self.home = tempfile.mkdtemp(prefix="ras-test-")
-        self._old = os.environ.get("RESOLVE_AI_STUDIO_HOME")
-        os.environ["RESOLVE_AI_STUDIO_HOME"] = self.home
+        self.home = tempfile.mkdtemp(prefix="uncheval-test-")
+        self._old = os.environ.get("UNCHEVAL_HOME")
+        os.environ["UNCHEVAL_HOME"] = self.home
 
     def tearDown(self) -> None:
         if self._old is None:
-            os.environ.pop("RESOLVE_AI_STUDIO_HOME", None)
+            os.environ.pop("UNCHEVAL_HOME", None)
         else:
-            os.environ["RESOLVE_AI_STUDIO_HOME"] = self._old
+            os.environ["UNCHEVAL_HOME"] = self._old
         shutil.rmtree(self.home, ignore_errors=True)
 
 

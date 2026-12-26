@@ -386,7 +386,7 @@ class ResolveApi:
             ("timelineDropFrameTimecode", "1" if fmt.drop else "0"),
         ]
         # The script engine has no file access of its own, but Resolve reads the import file.
-        with tempfile.TemporaryDirectory(prefix="resolve-ai-studio-") as folder:
+        with tempfile.TemporaryDirectory(prefix="uncheval-") as folder:
             path = Path(folder) / "empty.xml"
             path.write_text(empty_timeline_xml(name, in_file, start_tc), encoding="utf-8")
             raw = await self.run(

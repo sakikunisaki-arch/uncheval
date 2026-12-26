@@ -141,7 +141,6 @@ function chat(body) {
   ];
   const steps = h("input", { type: "number", class: "num short", min: 1, max: 200, value: cfg.max_steps });
   const prompt = h("textarea", { rows: 8, value: cfg.system_prompt, placeholder: "例: 報告は箇条書きで短く。ナレーションは A1、音楽は A3 に置く" });
-  const old = app.state.outdated;
   const tools = h("div", { class: "stack" }, h("p", { class: "quiet" }, "ツールの一覧を読んでいます。"));
   const profile = h("select", { onchange: (event) => doing(event.currentTarget, async () => (await saveConfig({ tool_profile: profile.value }), drawTools())) }, options([["compact", "よく使うものだけ（おすすめ）"], ["full", "すべて"]], cfg.tool_profile));
 
@@ -173,18 +172,10 @@ function chat(body) {
   }
 
   show(body, h("h1", {}, "チャット"),
-    old.length ? notice("warn", [h("p", {}, "前の版の既定値のままの設定があります。"), h("ul", {}, old.map((o) => h("li", {}, h("strong", {}, o.label), " ", o.why)))], [button("いまの既定に更新", (event) => doing(event.currentTarget, async () => {
-      if (!(await ask({ title: "前の版の既定値を更新します", text: [`${old.map((o) => o.label).join("、")}を、いまの既定に変えます。`, "前のシステムプロンプトの文は、設定ファイルの中に控えを残します。"], yes: "更新する" }))) return;
-      Object.assign(app.state, await post("/api/config/update-defaults"));
-      emit("config");
-      toast("更新しました。", { kind: "ok" });
-      chat(body);
-    }), { small: true })]) : null,
     h("h2", {}, "変更の前の確認"),
     h("div", { class: "choices", role: "radiogroup", "aria-label": "変更の前の確認" }, modes.map(([key, label, note]) => h("label", { class: "choice" }, h("input", { type: "radio", name: "mode", value: key, checked: key === mode, onchange: () => (mode = key) }), h("span", {}, label, h("small", {}, note))))),
     field("続けて行う手数の上限", h("span", { class: "row" }, steps, "手"), "ここまで進んだら、いったん止まって続けるかをたずねます。"),
     field("いつも守ってほしいこと", prompt, "素材の設定に合わせる、確かめてから編集する、などの基本は、もともと入っています。"),
-    cfg.system_prompt_backup ? folded("前の版のシステムプロンプト（控え）", h("pre", {}, cfg.system_prompt_backup)) : null,
     h("div", { class: "row" }, button("保存", (event) => doing(event.currentTarget, async () => {
       await saveConfig({ approval_mode: mode, max_steps: Number(steps.value), system_prompt: prompt.value });
       toast("保存しました。", { kind: "ok" });
@@ -198,5 +189,5 @@ function other(body) {
   show(body, h("h1", {}, "そのほか"), h("h2", {}, "データの場所"), h("p", {}, h("code", {}, app.state.folder)), h("p", { class: "quiet" }, "設定、作業の記録、ログが入っています。素材の映像は入りません。"),
     h("div", { class: "row" }, button("フォルダーを開く", (event) => doing(event.currentTarget, () => post("/api/open-folder")))),
     h("h2", {}, "キー操作"), h("dl", { class: "facts" }, keys.map(([k, v]) => [h("dt", {}, k), h("dd", { class: "num" }, v)])),
-    h("p", { class: "quiet" }, `Resolve AI Studio ${app.state.version}`));
+    h("p", { class: "quiet" }, `UnCheval ${app.state.version}`));
 }

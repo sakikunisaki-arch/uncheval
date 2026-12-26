@@ -17,7 +17,7 @@ class ApiError extends Error {
 export async function api(method, path, body, { signal } = {}) {
   let answer;
   try {
-    answer = await fetch(path, { method, signal, headers: { "x-resolve-ai-studio": "1", ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
+    answer = await fetch(path, { method, signal, headers: { "x-uncheval": "1", ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch (error) {
     if (error.name === "AbortError") throw error;
     throw new ApiError("アプリの内部につながりません。ウィンドウを閉じて、起動し直してください。", "gone", 0);

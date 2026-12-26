@@ -6,11 +6,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from resolve_ai_studio import resolve_scripts as scripts
-from resolve_ai_studio.jobs import JobError, Jobs, JobStore
-from resolve_ai_studio.mcp_bridge import ToolResult
-from resolve_ai_studio.resolve_api import ScriptFailure
-from resolve_ai_studio.timecode import Rate, tc_to_frames
+from uncheval import resolve_scripts as scripts
+from uncheval.jobs import JobError, Jobs, JobStore
+from uncheval.mcp_bridge import ToolResult
+from uncheval.resolve_api import ScriptFailure
+from uncheval.timecode import Rate, tc_to_frames
 
 from .fakes.llm_server import answer_by_rule
 from .helpers import INTERVIEW, PROGRAMME, StudioCase

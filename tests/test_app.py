@@ -10,9 +10,9 @@ from pathlib import Path
 
 from starlette.testclient import TestClient
 
-from resolve_ai_studio.app import STATIC, create_app
-from resolve_ai_studio.config import config_file
-from resolve_ai_studio.security import COOKIE, HEADER
+from uncheval.app import STATIC, create_app
+from uncheval.config import config_file
+from uncheval.security import COOKIE, HEADER
 
 from .helpers import HomeCase
 

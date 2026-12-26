@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 
-from resolve_ai_studio.mcp_bridge import MCPConnection
+from uncheval.mcp_bridge import MCPConnection
 
 from .helpers import HomeCase
 

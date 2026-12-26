@@ -82,12 +82,9 @@ function modelPanel(close, draw) {
 
 // -- messages that concern the whole app -----------------------------------------------------------------
 
-let hidden = false;
 let offline = false;
 function drawNotices() {
   const rows = app.state.problems.map((text) => notice("warn", text));
-  const old = app.state.outdated;
-  if (old.length && !hidden && app.tab === "chat") rows.push(notice("info", `前の版の既定値のままの設定があります（${old.map((o) => o.label).join("、")}）。`, [h("a", { class: "btn small", href: "#/settings/chat" }, "確かめる"), button("あとで", () => ((hidden = true), drawNotices()), { small: true, kind: "quiet" })]));
   if (offline) rows.push(notice("error", "アプリの内部とつながっていません。このまま戻らない場合は、ウィンドウを閉じて起動し直してください。"));
   redraw(document.getElementById("notices"), rows);
 }

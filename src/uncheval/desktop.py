@@ -32,7 +32,7 @@ from .shortcut import APP_ID
 
 log = logging.getLogger(__name__)
 
-TITLE = "Resolve AI Studio"
+TITLE = "UnCheval"
 BACKGROUND = "#1F1F1F"
 WEBVIEW2_PAGE = "https://developer.microsoft.com/microsoft-edge/webview2/"
 _FILES = {".csv": "CSV (*.csv)", ".edl": "EDL (*.edl)"}
@@ -158,7 +158,7 @@ class OnlyOne:
             kernel.CreateMutexW.restype, kernel.WaitForSingleObject.argtypes = wintypes.HANDLE, (wintypes.HANDLE, wintypes.DWORD)
             if self._handle is None:
                 # The data folder is part of the name, so that a test copy can run next to the real one.
-                self._handle = kernel.CreateMutexW(None, False, f"Local\\ResolveAIStudio-{hash_text(str(data_dir()).casefold())}")
+                self._handle = kernel.CreateMutexW(None, False, f"Local\\UnCheval-{hash_text(str(data_dir()).casefold())}")
             return kernel.WaitForSingleObject(self._handle, 0) in (0, 0x80)  # free, or left by a process that ended
         import fcntl
 
@@ -177,12 +177,23 @@ class OnlyOne:
         if sys.platform != "win32":
             return False
         user = ctypes.windll.user32
-        window = user.FindWindowW(None, TITLE)
+        window = _window_called(TITLE)
         if not window:
             return False
         user.ShowWindow(window, 9 if user.IsIconic(window) else 5)
         user.SetForegroundWindow(window)
         return True
+
+
+def _window_called(title: str) -> int:
+    """Windows compares titles without regard to case, and an Explorer window has the name of its folder for a title."""
+    user, window = ctypes.windll.user32, 0
+    text = ctypes.create_unicode_buffer(len(title) + 2)
+    while window := user.FindWindowExW(None, window or None, None, title):
+        user.GetWindowTextW(window, text, len(text))
+        if text.value == title:
+            break
+    return window
 
 
 def hash_text(text: str) -> int:
@@ -339,8 +350,8 @@ def run_without_window(port: int) -> int:
         print(backend.failure, file=sys.stderr)
         return 1
     print(backend.url, flush=True)
-    if os.environ.get("RESOLVE_AI_STUDIO_URL_FILE"):
-        Path(os.environ["RESOLVE_AI_STUDIO_URL_FILE"]).write_text(backend.url, encoding="utf-8")
+    if os.environ.get("UNCHEVAL_URL_FILE"):
+        Path(os.environ["UNCHEVAL_URL_FILE"]).write_text(backend.url, encoding="utf-8")
     try:
         while backend._thread.is_alive():
             time.sleep(0.3)

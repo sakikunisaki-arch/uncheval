@@ -3,13 +3,13 @@
 import random
 import re
 
-from resolve_ai_studio import changes
-from resolve_ai_studio.changes import Board, foresee
-from resolve_ai_studio.config import AppConfig
-from resolve_ai_studio.mcp_bridge import ToolResult
-from resolve_ai_studio.resolve_api import Clip as ResolveClip
-from resolve_ai_studio.resolve_api import format_of_timeline
-from resolve_ai_studio.timecode import Format, frames_to_tc
+from uncheval import changes
+from uncheval.changes import Board, foresee
+from uncheval.config import AppConfig
+from uncheval.mcp_bridge import ToolResult
+from uncheval.resolve_api import Clip as ResolveClip
+from uncheval.resolve_api import format_of_timeline
+from uncheval.timecode import Format, frames_to_tc
 
 from .fakes.fake_resolve import Clip, Item, Sound
 from .helpers import INTERVIEW, PROGRAMME, broadcast_timeline

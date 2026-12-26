@@ -1,9 +1,9 @@
 import random
 import unittest
 
-from resolve_ai_studio.digest import default_cut_count, fit, make_plan, new_cut, picture_candidate, read_order, read_picks, simple_order, speech_candidate, target_frames, update_cuts, without_overlaps
-from resolve_ai_studio.timecode import Format, Rate
-from resolve_ai_studio.transcript import Line
+from uncheval.digest import default_cut_count, fit, make_plan, new_cut, picture_candidate, read_order, read_picks, simple_order, speech_candidate, target_frames, update_cuts, without_overlaps
+from uncheval.timecode import Format, Rate
+from uncheval.transcript import Line
 
 from .test_transcript import clip
 

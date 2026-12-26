@@ -1,4 +1,4 @@
-# Resolve AI Studio
+# UnCheval
 
 DaVinci Resolve Studio の編集を、手元で動く LLM（LM Studio など）と進めるためのアプリです。番組の内容を外部のサービスへ送らずに、次の3つの作業ができます。
 
@@ -22,7 +22,7 @@ DaVinci Resolve Studio の編集を、手元で動く LLM（LM Studio など）�
 
 ### Windows
 
-1. 初めてのときは `start_win.bat` をダブルクリックします。足りない部品があれば用意し、同じフォルダーにショートカット「Resolve AI Studio」を作って、アプリを開きます。
+1. 初めてのときは `start_win.bat` をダブルクリックします。足りない部品があれば用意し、同じフォルダーにショートカット「UnCheval」を作って、アプリを開きます。
 2. 次からは、ショートカットから開けます。デスクトップへのコピーや、タスクバーへのピン留めもできます。
 
 フォルダーを移したときは、`start_win.bat` をもう一度実行してください。ショートカットを作り直します。
@@ -40,7 +40,6 @@ DaVinci Resolve Studio の編集を、手元で動く LLM（LM Studio など）�
 1. **モデル** — LM Studio で認証を有効にしている場合は、API トークンを貼り付けます。使うモデルを選び、「保存して接続を確かめる」を押します。
    モデルを選ばなければ、読み込み済みのモデルを使います。読み込まれていないモデルを、このアプリが勝手に読み込むことはありません。
 2. **Resolve** — つながっていれば、することはありません。
-3. **チャット** — 前の版（0.1）の設定が残っていると、上に知らせが出ます。「いまの既定に更新」を押すと、システムプロンプトなどが新しい既定に変わります。前の文は控えとして残ります。
 
 ## 使い方
 
@@ -120,7 +119,7 @@ Resolve のメディアプールで素材を右クリックして、文字起こ
 
 ## データの場所
 
-`%USERPROFILE%\.resolve_ai_studio`（macOS では `~/.resolve_ai_studio`。「設定」→「そのほか」から開けます）
+`%USERPROFILE%\.uncheval`（macOS では `~/.uncheval`。「設定」→「そのほか」から開けます）
 
 | 名前 | 内容 |
 | --- | --- |
@@ -148,7 +147,7 @@ Resolve のメディアプールで素材を右クリックして、文字起こ
 画面はビルド不要の ES モジュール、内側は FastAPI、ウィンドウは pywebview（Windows では WebView2）です。画面は外部のファイルを読み込まないので、オフラインで動きます。
 
 ```
-src/resolve_ai_studio/
+src/uncheval/
   desktop.py  shortcut.py  security.py   ウィンドウ、ショートカット、このウィンドウだけに許す仕組み
   app.py  events.py  config.py           画面との窓口、通知、設定
   llm.py  prompts.py                     モデルとのやり取り、指示文と答えの形
@@ -172,7 +171,7 @@ tests/                                   偽の Resolve・MCP サーバー・LLM
 ウィンドウを出さずに動かす（表示されたアドレスをブラウザで開きます。画面の確認用）
 
 ```powershell
-.\.venv\Scripts\python.exe -m resolve_ai_studio --serve 0
+.\.venv\Scripts\python.exe -m uncheval --serve 0
 ```
 
-環境変数 `RESOLVE_AI_STUDIO_HOME` にフォルダーを指定すると、設定と記録の場所を変えられます。試験のときに使ってください。
+環境変数 `UNCHEVAL_HOME` にフォルダーを指定すると、設定と記録の場所を変えられます。試験のときに使ってください。

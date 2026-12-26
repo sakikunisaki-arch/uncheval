@@ -1,6 +1,6 @@
 import unittest
 
-from resolve_ai_studio.timecode import STANDARD_RATES, Format, Rate, frames_to_tc, length_label, length_to_frames, parse_resolution, seconds_to_frames, tc_to_frames
+from uncheval.timecode import STANDARD_RATES, Format, Rate, frames_to_tc, length_label, length_to_frames, parse_resolution, seconds_to_frames, tc_to_frames
 
 
 class RateTest(unittest.TestCase):

@@ -13,10 +13,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from resolve_ai_studio.llm import estimate_tokens
-from resolve_ai_studio.mcp_bridge import ToolInfo
-from resolve_ai_studio.studio_tools import TOOLS as STUDIO
-from resolve_ai_studio.tool_policy import COMPACT, KNOWN, as_offered, definition, simplify
+from uncheval.llm import estimate_tokens
+from uncheval.mcp_bridge import ToolInfo
+from uncheval.studio_tools import TOOLS as STUDIO
+from uncheval.tool_policy import COMPACT, KNOWN, as_offered, definition, simplify
 
 from . import test_changes
 from .fakes.tools import DEFINITIONS

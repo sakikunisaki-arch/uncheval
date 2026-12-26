@@ -471,7 +471,7 @@ for m in A["marks"]:
             note("disabled", x and x.SetClipEnabled(False) and not x.GetClipEnabled())
     if m.get("marker"):
         k = m["marker"]
-        note("markers", t.AddMarker(m["start"] - t.GetStartFrame(), k["color"], k["name"], k["note"], max(1, k["duration"]), "resolve-ai-studio"))
+        note("markers", t.AddMarker(m["start"] - t.GetStartFrame(), k["color"], k["name"], k["note"], max(1, k["duration"]), "uncheval"))
 result = done
 """
 

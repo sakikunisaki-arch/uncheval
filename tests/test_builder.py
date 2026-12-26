@@ -2,15 +2,15 @@ import math
 import unittest
 from unittest import mock
 
-from resolve_ai_studio import builder
-from resolve_ai_studio import resolve_scripts as scripts
-from resolve_ai_studio.builder import BuildError, Options
-from resolve_ai_studio.digest import default_cut_count, make_plan, simple_order, speech_candidate, target_frames, without_overlaps
-from resolve_ai_studio.jobs import _Span
-from resolve_ai_studio.mcp_bridge import ScriptFailure, ToolResult
-from resolve_ai_studio.resolve_api import Clip, stand_in_name
-from resolve_ai_studio.timecode import STANDARD_RATES, Format, length_label, tc_to_frames
-from resolve_ai_studio.transcript import build_lines, lines_without_transcript
+from uncheval import builder
+from uncheval import resolve_scripts as scripts
+from uncheval.builder import BuildError, Options
+from uncheval.digest import default_cut_count, make_plan, simple_order, speech_candidate, target_frames, without_overlaps
+from uncheval.jobs import _Span
+from uncheval.mcp_bridge import ScriptFailure, ToolResult
+from uncheval.resolve_api import Clip, stand_in_name
+from uncheval.timecode import STANDARD_RATES, Format, length_label, tc_to_frames
+from uncheval.transcript import build_lines, lines_without_transcript
 
 from .fakes.fake_resolve import CLIPS, Item, MediaPool, Timeline
 from .helpers import INTERVIEW, PROGRAMME, StudioCase

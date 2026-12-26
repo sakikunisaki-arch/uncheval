@@ -2,7 +2,7 @@ import asyncio
 import json
 import unittest
 
-from resolve_ai_studio.events import EventHub
+from uncheval.events import EventHub
 
 from .helpers import StudioCase
 

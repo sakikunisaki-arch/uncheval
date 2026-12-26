@@ -1,7 +1,7 @@
 import unittest
 
-from resolve_ai_studio.resolve_api import Clip
-from resolve_ai_studio.transcript import build_lines, line_for_model, lines_without_transcript, longest_silences
+from uncheval.resolve_api import Clip
+from uncheval.transcript import build_lines, line_for_model, lines_without_transcript, longest_silences
 
 
 def clip(fps="25", frames=5000, start="10:00:00:00", fields=False, drop=False):

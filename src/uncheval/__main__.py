@@ -13,14 +13,14 @@ def _failed(text: str) -> int:
     if sys.platform == "win32":
         import ctypes
 
-        ctypes.windll.user32.MessageBoxW(0, text, "Resolve AI Studio", 0x10010)
+        ctypes.windll.user32.MessageBoxW(0, text, "UnCheval", 0x10010)
     else:
         print(text, file=sys.stderr)
     return 1
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(prog="resolve-ai-studio", description="DaVinci Resolve の編集をローカル LLM と進めるアプリ")
+    parser = argparse.ArgumentParser(prog="uncheval", description="DaVinci Resolve の編集をローカル LLM と進めるアプリ")
     parser.add_argument("--shortcut", nargs="?", const=".", metavar="FOLDER", help="Windows 用: 起動用のショートカットを作る")
     parser.add_argument("--serve", type=int, metavar="PORT", help="開発用: ウィンドウを出さず、画面を開くためのアドレスを表示する（0 で空きポート）")
     args = parser.parse_args()

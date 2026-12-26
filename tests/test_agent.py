@@ -3,11 +3,11 @@ import json
 import re
 import unittest
 
-from resolve_ai_studio import resolve_scripts as scripts
-from resolve_ai_studio.agent import ChatError
-from resolve_ai_studio.config import AppConfig
-from resolve_ai_studio.llm import message_tokens
-from resolve_ai_studio.mcp_bridge import ToolResult
+from uncheval import resolve_scripts as scripts
+from uncheval.agent import ChatError
+from uncheval.config import AppConfig
+from uncheval.llm import message_tokens
+from uncheval.mcp_bridge import ToolResult
 
 from .helpers import StudioCase, broadcast_timeline
 

@@ -17,8 +17,8 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse, RedirectResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-COOKIE = "resolve_ai_studio"
-HEADER = "x-resolve-ai-studio"
+COOKIE = "uncheval"
+HEADER = "x-uncheval"
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 #: The interface is served from the package only. No remote code, fonts, images or requests.

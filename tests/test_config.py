@@ -1,10 +1,10 @@
 import json
+import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from resolve_ai_studio.config import (
-    LEGACY_SYSTEM_PROMPT, AppConfig, config_file, is_private_host, load_config, normalize_base_url, outdated_defaults, patched, save_config, update_outdated,
-)  # fmt: skip
+from uncheval.config import AppConfig, config_file, data_dir, is_private_host, load_config, normalize_base_url, patched, save_config
 
 from .helpers import HomeCase
 
@@ -34,6 +34,22 @@ class ConfigTest(HomeCase):
         self.assertTrue(load_config().problems)
         self.assertTrue(any(".broken-" in p.name for p in Path(self.home).iterdir()))
 
+    def test_only_its_own_folder_is_used(self):
+        """Other folders in the home folder, also those of the app that this one comes from, are neither read nor changed."""
+        others = [Path(self.home, name, "config.json") for name in (".another_editor", ".uncheval_old", "uncheval")]
+        for path in others:
+            path.parent.mkdir()
+            path.write_text('{"max_steps": 7, "system_prompt": "ほかのアプリの指示"}', encoding="utf-8")
+        before = [path.read_bytes() for path in others]
+        with mock.patch.dict(os.environ), mock.patch.object(Path, "home", return_value=Path(self.home)):
+            del os.environ["UNCHEVAL_HOME"]
+            self.assertEqual(data_dir(), Path(self.home, ".uncheval"))
+            loaded = load_config()
+            self.assertEqual((loaded.config, loaded.problems), (AppConfig(), []))
+            save_config(loaded.config)
+        self.assertEqual([path.read_bytes() for path in others], before)
+        self.assertEqual({p.name for p in Path(self.home).iterdir()}, {".another_editor", ".uncheval_old", "uncheval", ".uncheval"})
+
     def test_unknown_settings_survive(self):
         self.write({"from_the_future": 1})
         save_config(load_config().config)
@@ -53,7 +69,7 @@ class ConfigTest(HomeCase):
     def test_patch_changes_only_what_is_given_and_validates(self):
         cfg = AppConfig(llm_api_key="t", system_prompt="p")
         self.assertEqual(patched(cfg, {"max_steps": 10}).llm_api_key, "t")
-        for bad in ({"max_steps": 0}, {"unknown": 1}, {"system_prompt_backup": "x"}, {"llm_base_url": "ftp://x"}):
+        for bad in ({"max_steps": 0}, {"unknown": 1}, {"llm_base_url": "ftp://x"}):
             with self.assertRaises(ValueError, msg=str(bad)):
                 patched(cfg, bad)
 
@@ -65,18 +81,6 @@ class ConfigTest(HomeCase):
         self.assertEqual(patched(cfg, {"llm_base_url": "https://llm.example.com", "llm_api_key": "new"}).llm_api_key, "new")
         same = patched(cfg, {"llm_base_url": "localhost:1234"})
         self.assertEqual((same.llm_model, same.allow_external_llm, same.llm_api_key), ("editor", True, "token"))
-
-    def test_old_defaults_are_only_replaced_on_request(self):
-        self.write({"system_prompt": LEGACY_SYSTEM_PROMPT, "max_steps": 15, "tool_profile": "full"})
-        cfg = load_config().config
-        self.assertEqual(cfg.system_prompt, LEGACY_SYSTEM_PROMPT)
-        self.assertEqual([i["key"] for i in outdated_defaults(cfg)], ["system_prompt", "tool_profile", "max_steps"])
-        new = update_outdated(cfg)
-        self.assertEqual((new.system_prompt, new.system_prompt_backup, new.max_steps, new.tool_profile), ("", LEGACY_SYSTEM_PROMPT, 40, "compact"))
-        self.assertEqual(outdated_defaults(new), [])
-
-    def test_an_edited_prompt_is_not_called_outdated(self):
-        self.assertEqual(outdated_defaults(AppConfig(system_prompt=LEGACY_SYSTEM_PROMPT + "\n6. 追記", tool_profile="full")), [])
 
     def test_addresses(self):
         self.assertEqual(normalize_base_url("localhost:1234"), "http://localhost:1234/v1")

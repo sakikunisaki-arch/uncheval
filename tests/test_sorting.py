@@ -2,12 +2,12 @@ import re
 import unittest
 from dataclasses import asdict
 
-from resolve_ai_studio.sorting import (
+from uncheval.sorting import (
     DEFAULTS, UNJUDGED, UNSEEN, Verdict, apply_pictures, apply_rules, carry_over, compare_with_edit, decide, effective_ranges, keep_one_take, make_blocks,
     places_to_look, read_verdicts, spare_unseen, summary, undecide,
 )  # fmt: skip
-from resolve_ai_studio.timecode import seconds_to_frames
-from resolve_ai_studio.transcript import Line
+from uncheval.timecode import seconds_to_frames
+from uncheval.transcript import Line
 
 from .test_transcript import clip
 

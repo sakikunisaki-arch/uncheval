@@ -1,3 +1,4 @@
+import ctypes
 import json
 import sys
 import threading
@@ -7,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from resolve_ai_studio import desktop
+from uncheval import desktop
 
 from .helpers import HomeCase
 
@@ -40,6 +41,20 @@ class OnlyOneTest(HomeCase):
             self.held(0.4)
             self.assertFalse(desktop.OnlyOne().acquire(patience=5))
         shown.assert_called_once()
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_the_window_of_a_folder_is_not_taken_for_the_app(self):
+        """Explorer calls its window like the folder, here "uncheval"."""
+        user = ctypes.windll.user32
+        create = lambda title: user.CreateWindowExW(0, "Static", title, 0, 0, 0, 9, 9, None, None, None, None)  # noqa: E731 - never shown
+        app = create("UnCheval of a test")
+        folders = [create("uncheval of a test") for _ in range(2)]  # the last one made is the first one found
+        self.assertTrue(app and all(folders))
+        self.assertEqual(desktop._window_called("UnCheval of a test"), app)
+        user.DestroyWindow(app)
+        self.assertEqual(desktop._window_called("UnCheval of a test"), 0)
+        for window in folders:
+            user.DestroyWindow(window)
 
     def test_a_copy_that_hangs_does_not_block_for_ever(self):
         with mock.patch.object(desktop.OnlyOne, "_show_other", return_value=False):
@@ -87,12 +102,12 @@ class ClosingTest(unittest.TestCase):
 @unittest.skipUnless(sys.platform == "win32", "Windows only")
 class ShortcutTest(HomeCase):
     def test_starts_without_a_console_and_belongs_to_the_window(self):
-        from resolve_ai_studio import shortcut
+        from uncheval import shortcut
 
         path = shortcut.create(Path(self.home))
-        self.assertEqual(path.name, "Resolve AI Studio.lnk")
+        self.assertEqual(path.name, "UnCheval.lnk")
         content = path.read_bytes().decode("utf-16-le", errors="ignore") + path.read_bytes()[1:].decode("utf-16-le", errors="ignore")
-        for part in ("pythonw.exe", "-m resolve_ai_studio", "icon.ico", shortcut.APP_ID):
+        for part in ("pythonw.exe", "-m uncheval", "icon.ico", shortcut.APP_ID):
             self.assertIn(part, content)
         self.assertEqual(shortcut.create(Path(self.home)), path, "again, over the old one")
 

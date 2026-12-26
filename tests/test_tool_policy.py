@@ -1,10 +1,10 @@
 import json
 import unittest
 
-from resolve_ai_studio.llm import estimate_tokens
-from resolve_ai_studio.mcp_bridge import ToolInfo
-from resolve_ai_studio.studio_tools import TOOLS as STUDIO
-from resolve_ai_studio.tool_policy import BLOCKED, COMPACT, DANGER, EDIT, KNOWN, READ, VIEW, NameBook, as_offered, compact, definition, explain, needs_approval, read_arguments, risk_of, verb_of
+from uncheval.llm import estimate_tokens
+from uncheval.mcp_bridge import ToolInfo
+from uncheval.studio_tools import TOOLS as STUDIO
+from uncheval.tool_policy import BLOCKED, COMPACT, DANGER, EDIT, KNOWN, READ, VIEW, NameBook, as_offered, compact, definition, explain, needs_approval, read_arguments, risk_of, verb_of
 
 from .fakes.tools import DEFINITIONS
 

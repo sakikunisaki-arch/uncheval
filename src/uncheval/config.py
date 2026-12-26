@@ -19,27 +19,13 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-#: Key value that the first version saved when the user had not entered a token.
-PLACEHOLDER_KEY = "lm-studio"
-
-#: Default prompt of version 0.1. Kept only to recognise settings that were never edited.
-LEGACY_SYSTEM_PROMPT = """あなたは DaVinci Resolve Studio を MCP ツール経由で操作する優秀な動画編集アシスタントです。
-
-ルール:
-1. 編集作業を始める前に、まず `resolve_get_status` や `timeline_get_overview` / `mediapool_list_clips` で現在の状態（プロジェクト設定の `project_playback_fps`、クリップの `clip_id`、タイムラインアイテムの `item_id`）を確認してください。
-2. 新規タイムラインを作成する際は、再生速度が倍速にならないよう `timeline_create` の `fps` にプロジェクトの `project_playback_fps`（または指定FPS）を一致させてください。
-3. タイムライン上の位置指定は、特別な指定がない限り `position_sec`（先頭からの秒数）を使ってください。
-4. 複数の編集ステップがある場合は、1ステップずつ確実に実行し、完了後に結果と構成を日本語で簡潔に報告してください。
-5. クリップ削除などの破壊的操作を行う際は対象を明確にして慎重に扱ってください。"""
-LEGACY_MAX_STEPS = 15
-
 _SECRET_NAME = re.compile(r"key|token|secret|passw", re.IGNORECASE)
 
 
 def data_dir() -> Path:
-    """Folder for settings, saved jobs and logs."""
-    override = os.environ.get("RESOLVE_AI_STUDIO_HOME")
-    return Path(override) if override else Path.home() / ".resolve_ai_studio"
+    """Folder for settings, saved jobs and logs. Settings of other programs are neither read nor removed."""
+    override = os.environ.get("UNCHEVAL_HOME")
+    return Path(override) if override else Path.home() / ".uncheval"
 
 
 def config_file() -> Path:
@@ -117,12 +103,10 @@ class AppConfig(BaseModel):
 
     #: The user's own additions. The built-in rules live in prompts.py and always apply.
     system_prompt: str = ""
-    system_prompt_backup: str = ""
 
     @property
     def api_key(self) -> str:
-        key = self.llm_api_key.strip()
-        return "" if key == PLACEHOLDER_KEY else key
+        return self.llm_api_key.strip()
 
     @property
     def llm_is_local(self) -> bool:
@@ -236,12 +220,9 @@ def _keep_copy(path: Path, label: str) -> Path:
     return target
 
 
-_WRITABLE = set(AppConfig.model_fields) - {"system_prompt_backup"}
-
-
 def patched(cfg: AppConfig, patch: dict[str, Any]) -> AppConfig:
     """A copy of the settings with only the given entries changed. Raises ValueError."""
-    unknown = sorted(set(patch) - _WRITABLE)
+    unknown = sorted(set(patch) - set(AppConfig.model_fields))
     if unknown:
         raise ValueError(f"変更できない設定です: {', '.join(unknown)}")
     data = {**cfg.model_dump(), **patch}
@@ -275,45 +256,3 @@ def normalize_base_url(url: str) -> str:
         raise ValueError(f"LLM の接続先が正しくありません: {url}")
     text = re.sub(r"/(chat/completions|completions|models)$", "", text)
     return text if urlsplit(text).path else f"{text}/v1"
-
-
-def outdated_defaults(cfg: AppConfig) -> list[dict[str, str]]:
-    """Saved values that are still the first version's defaults, for an opt-in update."""
-    items: list[dict[str, str]] = []
-    if cfg.system_prompt.strip() == LEGACY_SYSTEM_PROMPT.strip():
-        items.append(
-            {
-                "key": "system_prompt",
-                "label": "システムプロンプト",
-                "why": "旧版の既定文のままです。「fps をプロジェクトに合わせる」という指示を含み、素材と違う設定のタイムラインができる原因になります。",
-            }
-        )
-        # "full" can also be a decision. Next to the untouched prompt it is the old default.
-        if cfg.tool_profile == "full":
-            items.append(
-                {
-                    "key": "tool_profile",
-                    "label": "モデルに渡すツール",
-                    "why": "旧版の既定（すべて）のままです。よく使うものだけにすると、小さなモデルでも選び間違えにくくなります。",
-                }
-            )
-    if cfg.max_steps == LEGACY_MAX_STEPS:
-        items.append(
-            {
-                "key": "max_steps",
-                "label": "チャットの手数の上限",
-                "why": f"旧版の既定値（{LEGACY_MAX_STEPS} 手）のままです。長い作業では途中で止まります。",
-            }
-        )
-    return items
-
-
-def update_outdated(cfg: AppConfig) -> AppConfig:
-    """Switch untouched old defaults to the current ones, keeping the old prompt text."""
-    keys = {item["key"] for item in outdated_defaults(cfg)}
-    data = cfg.model_dump()
-    if "system_prompt" in keys:
-        data["system_prompt_backup"], data["system_prompt"] = cfg.system_prompt, ""
-    for key in keys & {"max_steps", "tool_profile"}:
-        data[key] = AppConfig.model_fields[key].default
-    return AppConfig(**data)

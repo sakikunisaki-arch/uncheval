@@ -1,5 +1,5 @@
 [project]
-name = "resolve-ai-studio"
+name = "uncheval"
 version = "0.2.0"
 description = "Desktop app for editing in DaVinci Resolve Studio together with a local LLM"
 readme = "README.md"
@@ -15,11 +15,11 @@ dependencies = [
 ]
 
 [project.scripts]
-resolve-ai-studio = "resolve_ai_studio.__main__:main"
+uncheval = "uncheval.__main__:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/resolve_ai_studio"]
+packages = ["src/uncheval"]

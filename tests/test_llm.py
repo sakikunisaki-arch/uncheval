@@ -5,8 +5,8 @@ import unittest
 import httpx
 import uvicorn
 
-from resolve_ai_studio.config import AppConfig
-from resolve_ai_studio.llm import MAX_ANSWER_TOKENS, LLMClient, LLMError, ThinkSplitter, _merge_call, parse_json, text_tool_calls
+from uncheval.config import AppConfig
+from uncheval.llm import MAX_ANSWER_TOKENS, LLMClient, LLMError, ThinkSplitter, _merge_call, parse_json, text_tool_calls
 
 from .fakes.llm_server import FakeLLM
 
@@ -62,9 +62,6 @@ class ErrorsTest(LLMCase):
     async def test_token(self):
         await self.assertFails("auth", self.client(FakeLLM(token="abc")).chat(ASK), "API トークン")
         self.assertTrue((await self.client(FakeLLM(["やあ"], token="abc"), llm_api_key="abc").chat(ASK)).text)
-
-    async def test_the_placeholder_of_the_old_version_is_not_sent_as_a_token(self):
-        self.assertEqual(AppConfig(llm_api_key="lm-studio").api_key, "")
 
     async def test_addresses_outside_need_permission(self):
         fake = FakeLLM()

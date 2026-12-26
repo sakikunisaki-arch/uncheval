@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .agent import Agent, ChatError
-from .config import AppConfig, data_dir, load_config, outdated_defaults, patched, save_config, update_outdated
+from .config import AppConfig, data_dir, load_config, patched, save_config
 from .events import EventHub
 from .jobs import JobError, Jobs
 from .llm import LLMClient, LLMError
@@ -125,7 +125,7 @@ class Studio:
         return out
 
     def config_view(self) -> dict[str, Any]:
-        return {"config": self.config.public_dict(), "outdated": outdated_defaults(self.config), "problems": self.problems, "servers": SERVERS, "folder": str(data_dir())}
+        return {"config": self.config.public_dict(), "problems": self.problems, "servers": SERVERS, "folder": str(data_dir())}
 
     def state(self) -> dict[str, Any]:
         return {
@@ -225,7 +225,7 @@ def create_app(token: str) -> FastAPI:
         finally:
             await studio.close()
 
-    app = FastAPI(title="Resolve AI Studio", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="UnCheval", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(LocalWindowOnly, token=token)
 
     def studio() -> Studio:
@@ -285,12 +285,6 @@ def create_app(token: str) -> FastAPI:
     async def change_config(body: ConfigPatch) -> dict[str, Any]:
         s = studio()
         await s.set_config(patched(s.config, body.changes))
-        return {"ok": True, **s.config_view()}
-
-    @app.post("/api/config/update-defaults")
-    async def update_defaults() -> dict[str, Any]:
-        s = studio()
-        await s.set_config(update_outdated(s.config))
         return {"ok": True, **s.config_view()}
 
     @app.get("/api/tools")
