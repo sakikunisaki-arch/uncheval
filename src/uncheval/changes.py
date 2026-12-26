@@ -244,7 +244,7 @@ def _too_early(at: int, board: Board, out: Forecast) -> bool:
     if at < board.start:
         out.refusal = (
             f"タイムラインの始まり（{board.at(board.start)}）より前には置けません。position_tc はタイムラインのタイムコード、"
-            f"start_frame と record_frame は {board.start} から始まる絶対フレーム、position_sec は先頭からの秒です。"
+            f"start_frame と record_frame は {board.start} から始まる絶対フレーム、position_sec は先頭からの秒です。何も実行していません。"
         )
     return bool(out.refusal)
 
@@ -489,7 +489,7 @@ def _add(args: dict[str, Any], board: Board, out: Forecast, material: list[Clip 
     if at is None:
         ends = [row["end"] for track in tracks for row in board.tracks.get(track, []) if row["type"] != "transition"]
         if not ends and any(board.tracks.values()):
-            out.refusal = f"{'・'.join(short(track) for track in tracks)} にはまだ何もないため、どこに続けるかを決められません。position_tc で位置を指定してください（先頭なら {board.at(board.start)}）。"
+            out.refusal = f"{'・'.join(short(track) for track in tracks)} にはまだ何もないため、どこに続けるかを決められません。position_tc で位置を指定してください（先頭なら {board.at(board.start)}）。何も実行していません。"
             return
         at, behind = round(max(ends, default=board.start)), "（最後のクリップの直後）" if ends else "（先頭）"
     if _too_early(at, board, out):
@@ -507,6 +507,7 @@ def _add(args: dict[str, Any], board: Board, out: Forecast, material: list[Clip 
             out.refusal += "空いている位置か別のトラックを指定するか、先にそこを空けてください。"
         if tracks[0].startswith("video") and all(board.clips[key][0].startswith("audio") for key in taken):
             out.refusal += "映像だけなら、media_type を video にすると置けます。"
+        out.refusal += "何も実行していません。"
         return
     following = min((row["start"] for track in tracks for row in board.tracks.get(track, []) if row["type"] != "transition" and row["start"] > at), default=None)
     if following is not None and "source_end_frame" not in out.send and any(clip.marked for clip in known[:-1]):

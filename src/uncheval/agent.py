@@ -435,14 +435,14 @@ class Agent:
             if shown is not None:
                 self._update(entry, rows=shown["rows"] or entry["rows"], warnings=shown["warnings"], keeps=shown["keeps"])
                 if shown["errors"]:
-                    text = " ".join(shown["errors"])
+                    text = " ".join([*shown["errors"], "何も実行していません。"])
                     self._update(entry, state="failed", summary=text)
                     return failed(text), "タイムラインを作成できなかった"
         where = await self._target() if changes else None
         sent, ahead, unsure = {**without_added(name, arguments), **SETTLED.get(name, {})}, None, ""
         if where and name not in STUDIO:
             # Say what will happen around the clips as they are now, and let the window point at them.
-            refusal = "" if where["key"][1] or name not in FORESEEN else "開いているタイムラインがありません。timeline_switch で開いてから、やり直してください。"
+            refusal = "" if where["key"][1] or name not in FORESEEN else "開いているタイムラインがありません。timeline_switch で開いてから、やり直してください。何も実行していません。"
             if name in FORESEEN and not refusal:
                 ahead, _ = await self._look_ahead(name, arguments, where)
                 if ahead is None and name in PLACING:

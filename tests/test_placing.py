@@ -60,6 +60,7 @@ class PlacingCase(AgentCase):
         await self.finished()
         card = self.entries("tool")[-1]
         self.assertEqual((card["state"], words in card["summary"]), ("failed", True), (why, name, args, card["summary"]))
+        self.assertIn("実行していません", card["summary"], "a refusal says that nothing was done")
         self.assertNothingSent(why)
 
     async def finished(self):

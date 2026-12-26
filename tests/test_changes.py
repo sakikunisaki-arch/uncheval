@@ -1025,7 +1025,7 @@ class ChatTest(ForecastCase):
         self.full(self.call("edit_add_clips", clips=[PROGRAMME]), "開いてください。")
         self.resolve.open.current = None
         await self.say("置いて")
-        self.assertIn("開いているタイムラインがありません", self.entries("tool")[0]["summary"])
+        self.assertRegex(self.entries("tool")[0]["summary"], "開いているタイムラインがありません.*何も実行していません")
 
     async def test_success_that_the_comparison_cannot_show(self):
         """A colour is not compared. Saying "nothing changed" would make the model do it again."""
