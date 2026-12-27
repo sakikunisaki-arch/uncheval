@@ -254,7 +254,7 @@ ENGLISH: dict[str, str] = {
     # app.py
     "送られた内容が正しくありません。": "The data that was sent is not valid.",
     # config.py
-    "sibling MCP server（{0}）は、まだ使えるようになっていません（.venv がありません）。": "The sibling MCP server ({0}) is not ready to use yet (it has no .venv).",
+    "sibling MCP server（{0}）は、まだ使えるようになっていません（.venv がありません）。そのフォルダーで uv sync --python 3.12 を実行してください。": "The sibling MCP server ({0}) is not ready to use yet (it has no .venv). Run uv sync --python 3.12 in that folder.",
     "sibling MCP server（{0}）がありません。このアプリのフォルダーと並べて置いてください。": "The sibling MCP server ({0}) was not found. Put it next to the folder of this app.",
     "DaVinci Resolve 21.1 以降に付属する MCP サーバーが見つかりません。ダイジェスト作成と素材整理には、これが必要です。": "The MCP server that comes with DaVinci Resolve 21.1 and later was not found. Digests and sorting need it.",
     "設定がオブジェクトではありません": "the settings are not an object",

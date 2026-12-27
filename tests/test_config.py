@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 from uncheval.config import NEIGHBOUR, AppConfig, config_file, data_dir, is_private_host, load_config, normalize_base_url, patched, save_config
+from uncheval.i18n import set_language
 
 from .helpers import HomeCase
 
@@ -106,7 +107,12 @@ class ProgramsTest(HomeCase):
         self.assertEqual((cfg.tools_program().command, cfg.tools_program().missing), ("", "sibling MCP server（UnCheval-DaVinci-MCP-Server）がありません。このアプリのフォルダーと並べて置いてください。"))
         Path(self.beside, NEIGHBOUR).mkdir(parents=True)
         self.assertEqual(cfg.tools_program().command, "", "another Python would not have what it needs")
-        self.assertIn(".venv がありません", cfg.tools_program().missing)
+        missing = cfg.tools_program().missing
+        self.assertIn(".venv がありません", missing)
+        self.assertIn("そのフォルダーで uv sync --python 3.12 を実行してください。", missing)
+        set_language("en")
+        self.assertIn("Run uv sync --python 3.12 in that folder.", cfg.tools_program().missing)
+        set_language("ja")
         self.assertEqual(cfg.public_dict()["mcp_detected"], "")
         python = self.put(self.beside, NEIGHBOUR, ".venv/Scripts/python.exe" if sys.platform == "win32" else ".venv/bin/python")
         found = cfg.tools_program()

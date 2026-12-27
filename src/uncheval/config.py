@@ -85,7 +85,7 @@ def find_neighbour() -> Program:
     if python.is_file():
         return Program(str(python), ["-m", "uncheval_davinci_mcp_server"])
     if folder.is_dir():
-        return Program(missing=tr("sibling MCP server（{0}）は、まだ使えるようになっていません（.venv がありません）。", NEIGHBOUR))
+        return Program(missing=tr("sibling MCP server（{0}）は、まだ使えるようになっていません（.venv がありません）。そのフォルダーで uv sync --python 3.12 を実行してください。", NEIGHBOUR))
     return Program(missing=tr("sibling MCP server（{0}）がありません。このアプリのフォルダーと並べて置いてください。", NEIGHBOUR))
 
 

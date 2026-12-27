@@ -30,7 +30,7 @@ The window is in **English or Japanese**. A new installation starts in English.
 | uv | Sets up the parts. Install it first, as described in the [official guide](https://docs.astral.sh/uv/). Python 3.12 is used; uv gets it if you do not have it. |
 | WebView2 Runtime | Shows the window. It comes with Windows 11. |
 | Transcription | Turns the audio into text. An NVIDIA GPU with 6.5 GB or more of free memory makes it faster. Without one it runs on the CPU, and so it does on a Mac. The parts and the model need about 5 GB of disk space. See "[Transcription](#transcription)". |
-| sibling MCP server (`UnCheval-DaVinci-MCP-Server` 0.3.0) | Chat starts this server with write access by default (`RESOLVE_MCP_ALLOW_WRITE=1`). Set it to `"0"` in `mcp_env` to request read-only access on a compatible server. Needed for placing, moving, trimming and deleting clips in the chat. It is not part of this repository. Put it next to this folder. The app starts without it, and everything else works. |
+| sibling MCP server ([`UnCheval-DaVinci-MCP-Server`](https://github.com/sakikunisaki-arch/UnCheval-DaVinci-MCP-Server) 0.3.0) | Chat starts this server with write access by default (`RESOLVE_MCP_ALLOW_WRITE=1`). Set it to `"0"` in `mcp_env` to request read-only access on a compatible server. Needed for placing, moving, trimming and deleting clips in the chat. It is not part of this repository. Put it next to this folder. The app starts without it, and everything else works. |
 
 The first start needs an internet connection to download the parts.
 

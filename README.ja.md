@@ -30,7 +30,7 @@ DaVinci Resolve Studio の編集を、手元で動く LLM（LM Studio など）�
 | uv | 部品の用意に使います。先に[公式の手順](https://docs.astral.sh/uv/)で入れておきます。Python は 3.12 を使い、なければ uv が用意します。 |
 | WebView2 ランタイム | 画面の表示に使います。Windows 11 には、初めから入っています。 |
 | 書き起こし | 音声を文字に起こすときに使います。NVIDIA の GPU（空きメモリー 6.5GB 以上）があると速くなります。なければ CPU で動きます。Mac では CPU で動かします。部品とモデルで、約5GB の空き容量が要ります。詳しくは「[文字起こし](#文字起こし)」を見てください。 |
-| sibling MCP server（`UnCheval-DaVinci-MCP-Server` 0.3.0） | チャット用に既定で書き込みを許可して起動します（`RESOLVE_MCP_ALLOW_WRITE=1`）。対応版サーバーを読み取り専用にするには、`mcp_env` で値を `"0"` にします。チャットで、クリップの配置、移動、トリム、削除などをするときに使います。このリポジトリには入っていません。このフォルダーと並べて置きます。なくても起動でき、ほかの機能は使えます。 |
+| sibling MCP server（[`UnCheval-DaVinci-MCP-Server`](https://github.com/sakikunisaki-arch/UnCheval-DaVinci-MCP-Server) 0.3.0） | チャット用に既定で書き込みを許可して起動します（`RESOLVE_MCP_ALLOW_WRITE=1`）。対応版サーバーを読み取り専用にするには、`mcp_env` で値を `"0"` にします。チャットで、クリップの配置、移動、トリム、削除などをするときに使います。このリポジトリには入っていません。このフォルダーと並べて置きます。なくても起動でき、ほかの機能は使えます。 |
 
 初めて起動するときは、部品を取得するためにインターネットへの接続が要ります。
 

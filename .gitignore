@@ -1,6 +1,7 @@
 .venv/
 __pycache__/
 *.pyc
+.DS_Store
 
 # start_win.bat が作るショートカット。この PC のフォルダーの場所が入ります
 *.lnk
