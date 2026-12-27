@@ -15,7 +15,7 @@ from .i18n import tr
 from .mcp_bridge import ToolInfo
 from .tool_policy import BLOCKED, READ, outdated, risk_of, simplify
 
-#: The tools of davinci-resolve-mcp 0.2. Each argument with its kind, and "!" when it must be given, or its default.
+#: The tools of UnCheval-DaVinci-MCP-Server 0.2. Each argument with its kind, and "!" when it must be given, or its default.
 NEIGHBOURS: dict[str, str] = {
     "resolve_get_status": "",
     "resolve_open_page": "page:color|cut|deliver|edit|fairlight|fusion|media|photo!",

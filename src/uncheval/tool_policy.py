@@ -115,7 +115,7 @@ OWN = {
 #: the app answers, and nobody has to approve the same thing twice because a model left it out.
 SETTLED = {"mediapool_delete_clips": {"confirm": True}}
 
-#: The forecast in changes.py holds for a tool since this version of davinci-resolve-mcp.
+#: The forecast in changes.py holds for a tool since this version of UnCheval-DaVinci-MCP-Server.
 SINCE = {"edit_trim_clip": (0, 2)}
 
 #: Tools whose work shows in the comparison of the timeline before and after. Without a

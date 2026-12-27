@@ -1,4 +1,4 @@
-"""What the chat says beforehand, against the code of davinci-resolve-mcp itself on the in-memory Resolve.
+"""What the chat says beforehand, against the code of UnCheval-DaVinci-MCP-Server itself on the in-memory Resolve.
 
 The other tests act through an imitation of that server. These tell when the server trims, moves,
 places or deletes in another way than the forecast expects. They need its folder next to this one.
@@ -22,13 +22,13 @@ from uncheval.tool_policy import COMPACT, KNOWN, as_offered, definition
 from . import test_changes, test_placing
 from .fakes.tools import DEFINITIONS
 
-SOURCE = Path(os.environ.get("DAVINCI_RESOLVE_MCP_SRC") or Path(__file__).resolve().parents[2] / "davinci-resolve-mcp" / "src")
+SOURCE = Path(os.environ.get("UNCHEVAL_DAVINCI_MCP_SERVER_SRC") or Path(__file__).resolve().parents[2] / "UnCheval-DaVinci-MCP-Server" / "src")
 
 
 def server():
     """Its module, without leaving anything behind in its folder."""
     with mock.patch.object(sys, "path", [str(SOURCE), *sys.path]), mock.patch.object(sys, "dont_write_bytecode", True), mock.patch("logging.basicConfig"):
-        return importlib.import_module("davinci_resolve_mcp.server")
+        return importlib.import_module("uncheval_davinci_mcp_server.server")
 
 
 def ask(resolve, name, args):
@@ -37,7 +37,7 @@ def ask(resolve, name, args):
         return getattr(module, name)(**args)
 
 
-next_to_this = unittest.skipUnless((SOURCE / "davinci_resolve_mcp").is_dir(), "davinci-resolve-mcp is not next to this folder")
+next_to_this = unittest.skipUnless((SOURCE / "uncheval_davinci_mcp_server").is_dir(), "UnCheval-DaVinci-MCP-Server is not next to this folder")
 
 
 @next_to_this

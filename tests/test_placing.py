@@ -1,7 +1,7 @@
 """Placing and moving from the chat: no command leaves the app unless it has just seen that it is safe.
 
 Everything goes the whole way, from the call of the model to what reaches the tool server. test_sibling.py runs
-the same against the code of davinci-resolve-mcp itself.
+the same against the code of UnCheval-DaVinci-MCP-Server itself.
 """
 
 import asyncio

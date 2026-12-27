@@ -30,7 +30,7 @@ The window is in **English or Japanese**. A new installation starts in English.
 | uv | Sets up the parts. Install it first, as described in the [official guide](https://docs.astral.sh/uv/). Python 3.12 is used; uv gets it if you do not have it. |
 | WebView2 Runtime | Shows the window. It comes with Windows 11. |
 | Transcription | Turns the audio into text. An NVIDIA GPU with 6.5 GB or more of free memory makes it faster. Without one it runs on the CPU, and so it does on a Mac. The parts and the model need about 5 GB of disk space. See "[Transcription](#transcription)". |
-| sibling MCP server (`davinci-resolve-mcp` 0.2) | Needed for placing, moving, trimming and deleting clips in the chat. It is not part of this repository. Put it next to this folder. The app starts without it, and everything else works. |
+| sibling MCP server (`UnCheval-DaVinci-MCP-Server` 0.2) | Needed for placing, moving, trimming and deleting clips in the chat. It is not part of this repository. Put it next to this folder. The app starts without it, and everything else works. |
 
 The first start needs an internet connection to download the parts.
 
@@ -184,11 +184,11 @@ The app uses two MCP servers to talk to Resolve. It starts even if either is mis
 
 | Missing | What does not work | What works |
 | --- | --- | --- |
-| sibling MCP server (`davinci-resolve-mcp`) | In the chat: placing, moving, trimming and deleting clips, changing settings, transitions, markers, the playhead, tracks and bins, importing media, saving the project, switching timelines and pages | Digest and sorting. In the chat: looking at clips, transcripts, stills and timelines, and creating new timelines |
+| sibling MCP server (`UnCheval-DaVinci-MCP-Server`) | In the chat: placing, moving, trimming and deleting clips, changing settings, transitions, markers, the playhead, tracks and bins, importing media, saving the project, switching timelines and pages | Digest and sorting. In the chat: looking at clips, transcripts, stills and timelines, and creating new timelines |
 | Server that comes with Resolve | Reading clips and timelines. New drafts and "Send to Resolve" in the digest and in sorting. In the chat: transcripts, stills, creating timelines, placing and moving clips | Viewing, improving and exporting saved jobs. Talking with the model. Other changes in the chat (the app says that it cannot check the effects, and asks whatever your settings) |
 | Both (also when Resolve is not running) | All reading and changing in Resolve | Viewing, improving and exporting saved jobs. Talking with the model. Settings |
 
-When `davinci-resolve-mcp` is connected, the names and arguments of its tools are compared with those the app knows (0.2). Editing tools that differ or that the app does not know cannot be used. Tools that only read can be used as they are.
+When `UnCheval-DaVinci-MCP-Server` is connected, the names and arguments of its tools are compared with those the app knows (0.2). Editing tools that differ or that the app does not know cannot be used. Tools that only read can be used as they are.
 
 ## Rules for safety
 
@@ -244,7 +244,7 @@ Conversations of the chat are not kept. They are gone when you close the window.
 | --- | --- |
 | The app does not open | Run `start_win.bat` (`start_mac.command` on macOS). If that does not help, look at the end of `logs\app.log`. |
 | It does not connect to Resolve | Check that "External scripting using" is set to "Local" and that no dialog is open in Resolve, then press "Reconnect". |
-| The chat says "Not available right now" | Look at the reason. Put the sibling MCP server (`davinci-resolve-mcp`) next to the folder of this app, or set its place in "Settings" → "Connection to Resolve" → "Where the servers are", then press "Reconnect". |
+| The chat says "Not available right now" | Look at the reason. Put the sibling MCP server (`UnCheval-DaVinci-MCP-Server`) next to the folder of this app, or set its place in "Settings" → "Connection to Resolve" → "Where the servers are", then press "Reconnect". |
 | "This may already have been carried out" | Check in Resolve whether the change was made. If not, ask for it again. |
 | The parts for transcribing are not installed | Close the window and run `start_win.bat` (`start_mac.command` on macOS). |
 | A token is needed | Paste the token issued on the Developer page of LM Studio into "Settings" → "Model". |
@@ -282,7 +282,7 @@ Tests (they use neither Resolve nor LM Studio)
 .\.venv\Scripts\python.exe -m unittest discover -s tests -t .
 ```
 
-If the sibling MCP server (`davinci-resolve-mcp`) is not next to this folder, the tests that compare with its code are skipped. If it is somewhere else, set the environment variable `DAVINCI_RESOLVE_MCP_SRC` to its `src` folder.
+If the sibling MCP server (`UnCheval-DaVinci-MCP-Server`) is not next to this folder, the tests that compare with its code are skipped. If it is somewhere else, set the environment variable `UNCHEVAL_DAVINCI_MCP_SERVER_SRC` to its `src` folder.
 
 ### Languages
 

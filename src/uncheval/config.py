@@ -35,7 +35,7 @@ def config_file() -> Path:
 
 
 #: The tool server that the chat uses for changes on a timeline. The app works without it.
-NEIGHBOUR = "davinci-resolve-mcp"
+NEIGHBOUR = "UnCheval-DaVinci-MCP-Server"
 
 
 @dataclass(frozen=True)
@@ -79,11 +79,11 @@ def beside() -> Path:
 
 
 def find_neighbour() -> Program:
-    """davinci-resolve-mcp in the folder next to this app, with the Python of its own environment."""
+    """UnCheval-DaVinci-MCP-Server in the folder next to this app, with the Python of its own environment."""
     folder = beside() / NEIGHBOUR
     python = folder / (".venv/Scripts/python.exe" if sys.platform == "win32" else ".venv/bin/python")
     if python.is_file():
-        return Program(str(python), ["-m", "davinci_resolve_mcp"])
+        return Program(str(python), ["-m", "uncheval_davinci_mcp_server"])
     if folder.is_dir():
         return Program(missing=tr("sibling MCP server（{0}）は、まだ使えるようになっていません（.venv がありません）。", NEIGHBOUR))
     return Program(missing=tr("sibling MCP server（{0}）がありません。このアプリのフォルダーと並べて置いてください。", NEIGHBOUR))
@@ -124,7 +124,7 @@ class AppConfig(BaseModel):
     #: Turned on by the user although they are off by default.
     enabled_tools: list[str] = Field(default_factory=list)
 
-    #: '' = look for davinci-resolve-mcp next to this app, each time a connection is made. Then `mcp_args` mean nothing.
+    #: '' = look for UnCheval-DaVinci-MCP-Server next to this app, each time a connection is made. Then `mcp_args` mean nothing.
     mcp_command: str = ""
     mcp_args: list[str] = Field(default_factory=list)
     #: On top of detect_default_resolve_env().

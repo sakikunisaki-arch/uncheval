@@ -1,6 +1,6 @@
 """One of the two MCP servers is missing, goes away in the middle, or takes other arguments than this app expects.
 
-Here they are separate connections: `self.connection` is the chat's tool server (davinci-resolve-mcp), and
+Here they are separate connections: `self.connection` is the chat's tool server (UnCheval-DaVinci-MCP-Server), and
 `self.official` the one that comes with Resolve and runs the scripts. Everything goes the whole way, from the
 call of the model to what reaches a server. test_app.py does some of it with real processes.
 """
@@ -40,7 +40,7 @@ class ServerCase(PlacingCase):
 
     def missing(self):
         """As when the folder is not there at all: nothing was ever connected, so no tool is known."""
-        self.connection.state, self.connection.error = "absent", "sibling MCP server（davinci-resolve-mcp）がありません。"
+        self.connection.state, self.connection.error = "absent", "sibling MCP server（UnCheval-DaVinci-MCP-Server）がありません。"
         self.connection.handlers.clear()
 
     def dropped(self):
@@ -112,10 +112,10 @@ class WithoutTest(ServerCase):
         await self.turn("はい。")
         [notice] = self.entries("notice")
         self.assertEqual(notice["code"], "limits")
-        for words in ("クリップを配置", "クリップを移動", "クリップをトリム", "クリップを削除", "sibling MCP server（davinci-resolve-mcp）がありません。"):
+        for words in ("クリップを配置", "クリップを移動", "クリップをトリム", "クリップを削除", "sibling MCP server（UnCheval-DaVinci-MCP-Server）がありません。"):
             self.assertIn(words, notice["text"])
         self.assertEqual(self.offered(), set(STUDIO))
-        self.assertIn("davinci-resolve-mcp）がありません", self.fake.requests[-1]["messages"][0]["content"])
+        self.assertIn("UnCheval-DaVinci-MCP-Server）がありません", self.fake.requests[-1]["messages"][0]["content"])
 
         await self.turn("はい。")
         self.assertEqual(len(self.entries("notice")), 1, "said once")
@@ -134,7 +134,7 @@ class WithoutTest(ServerCase):
         self.assertEqual(len(self.entries("notice")), 3, "also when it follows the first one directly")
 
     async def test_every_operation_that_needs_it_stops_with_the_reason(self):
-        for lose, words in ((self.missing, "davinci-resolve-mcp）がありません"), (self.dropped, "接続が切れました")):
+        for lose, words in ((self.missing, "UnCheval-DaVinci-MCP-Server）がありません"), (self.dropped, "接続が切れました")):
             self.start()
             calls = self.every_call()
             lose()
@@ -208,7 +208,7 @@ class WithoutTest(ServerCase):
         await self.turn("こんにちは。")
         [notice] = self.entries("notice")
         self.assertEqual(notice["code"], "no_tools")
-        self.assertIn("davinci-resolve-mcp）がありません", notice["text"])
+        self.assertIn("UnCheval-DaVinci-MCP-Server）がありません", notice["text"])
         self.assertIn("付属するサーバーが見つかりません", notice["text"])
         self.assertEqual((self.offered(), self.entries("assistant")[-1]["text"]), (set(), "こんにちは。"))
         await self.turn("はい。")

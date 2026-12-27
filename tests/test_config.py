@@ -103,14 +103,14 @@ class ProgramsTest(HomeCase):
 
     def test_the_neighbour_is_started_only_when_it_is_ready(self):
         cfg = AppConfig(mcp_args=["--for", "a program of one's own"])
-        self.assertEqual((cfg.tools_program().command, cfg.tools_program().missing), ("", "sibling MCP server（davinci-resolve-mcp）がありません。このアプリのフォルダーと並べて置いてください。"))
+        self.assertEqual((cfg.tools_program().command, cfg.tools_program().missing), ("", "sibling MCP server（UnCheval-DaVinci-MCP-Server）がありません。このアプリのフォルダーと並べて置いてください。"))
         Path(self.beside, NEIGHBOUR).mkdir(parents=True)
         self.assertEqual(cfg.tools_program().command, "", "another Python would not have what it needs")
         self.assertIn(".venv がありません", cfg.tools_program().missing)
         self.assertEqual(cfg.public_dict()["mcp_detected"], "")
         python = self.put(self.beside, NEIGHBOUR, ".venv/Scripts/python.exe" if sys.platform == "win32" else ".venv/bin/python")
         found = cfg.tools_program()
-        self.assertEqual((found.command, found.args, found.missing), (python, ["-m", "davinci_resolve_mcp"], ""))
+        self.assertEqual((found.command, found.args, found.missing), (python, ["-m", "uncheval_davinci_mcp_server"], ""))
         self.assertEqual((cfg.public_dict()["mcp_detected"], cfg.mcp_command), (python, ""))
 
     def test_a_program_of_ones_own(self):

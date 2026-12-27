@@ -17,7 +17,7 @@ be read. What cannot be told is refused as well.
 * Positions on an interlaced timeline are counted in fields. With an odd number of fields, picture
   and sound end in different places. The range of the material is always counted in frames.
 * Trimming sets the rest of material behind an edge, and linked clips in one call all get the same.
-  Since 0.2.0 davinci-resolve-mcp trims them one by one, each by the same length, and refuses what
+  Since 0.2.0 UnCheval-DaVinci-MCP-Server trims them one by one, each by the same length, and refuses what
   only some of them could do. The version before let their ends jump to the same frame, so it may
   not trim (`SINCE` in tool_policy.py). Titles never get longer than they were at first. Generators
   and subtitles cannot be trimmed.
@@ -718,7 +718,7 @@ def _marker_differences(old: Board, new: Board) -> list[str]:
     return out + [tr("増えたマーカー: {0}", new.marker(frame)) for frame in left]
 
 
-#: What the errors of davinci-resolve-mcp mean that come before anything is done. One without a kind comes afterwards.
+#: What the errors of UnCheval-DaVinci-MCP-Server mean that come before anything is done. One without a kind comes afterwards.
 _SETBACKS = {
     "ValueError": "この指定では実行できないため、サーバーが断りました。",
     "ResolveNotFoundError": "指定された対象が、Resolve に見つかりません。",
