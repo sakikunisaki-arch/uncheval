@@ -122,6 +122,7 @@ function jobPage(area, kind, id, signal) {
   const exports = () => [
     { label: "CSV で書き出す", note: kind === "digest" ? "表計算や集計に。役割と理由も入ります" : "表計算や集計に。理由と確信度も入ります", run: () => save("csv") },
     { label: "XML で書き出す", note: "Final Cut Pro 7 互換。Premiere など、ほかの編集ソフトに", run: () => save("xml") },
+    { label: "XML で Resolve に反映", note: "同じ内容の XML を読み込ませて、新しいタイムラインを作ります", run: () => openBuild(job, true) },
   ];
   async function save(type) {
     try {

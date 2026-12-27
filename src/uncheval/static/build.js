@@ -6,10 +6,11 @@ import { api, post } from "./store.js";
 
 const rows = (list) => h("dl", { class: "facts" }, list.map((row) => [h("dt", {}, row.label), h("dd", {}, row.value)]));
 
-export function openBuild(job) {
+/** `byXml`: Resolve reads the same XML that can be exported. */
+export function openBuild(job, byXml = false) {
   const { id, kind, view } = job;
   const params = view.params;
-  let scope = "review";
+  let scope = byXml ? "xml" : "review";
   let shown = null;
   let latest = 0;
   const summary = h("div", { class: "build-shown", "aria-live": "polite" });
@@ -61,11 +62,11 @@ export function openBuild(job) {
   ].map(([key, label, note]) => h("label", { class: "choice" }, h("input", { type: "radio", name: "scope", value: key, checked: key === scope, onchange: () => ((scope = key), refresh()) }), h("span", {}, label, h("small", {}, note)))));
 
   const dialog = openDialog({
-    title: "Resolve に新しいタイムラインを作成",
+    title: byXml ? "XML で Resolve に反映" : "Resolve に新しいタイムラインを作成",
     wide: true,
     body: h("div", { class: "build" },
-      h("div", { class: "stack" }, kind === "sort" && kinds, field("名前", name), field("設定", format.el), field("開始タイムコード", start),
-        kind === "digest" && [field("音声", sound), number("crossfade_seconds", "音のつなぎ", "編集点ごとの短いクロスフェード。0 で付けません。"), number("fade_out_seconds", "末尾のフェードアウト")]),
+      h("div", { class: "stack" }, byXml && h("p", {}, `書き出すのと同じ内容の XML を Resolve に読み込ませて、新しいタイムラインを作ります。${kind === "sort" ? "外す候補は除いて並べます。" : ""}`), kind === "sort" && !byXml && kinds, field("名前", name), field("設定", format.el), field("開始タイムコード", start),
+        kind === "digest" && !byXml && [field("音声", sound), number("crossfade_seconds", "音のつなぎ", "編集点ごとの短いクロスフェード。0 で付けません。"), number("fade_out_seconds", "末尾のフェードアウト")]),
       summary),
     footer: [button("やめる", () => dialog.close()), accept],
   });

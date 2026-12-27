@@ -58,16 +58,17 @@ def _add_sound(parent: ET.Element, rate: Any = 48000) -> None:
     _add(el, "samplerate", rate)
 
 
-def _in_and_out(start: int, length: int, clip: Clip, fmt: Format) -> tuple[Rate, int, int, int]:
+def _in_and_out(start: int, length: int, clip: Clip, fmt: Format, for_resolve: bool) -> tuple[Rate, int, int, int]:
     """In and out point of a cut that lasts `length` frames of the timeline, the length of the clip, and the rate they are counted in.
 
     Premiere Pro finds the right pictures when these are frames of the material and one rate is a
-    multiple of the other. Otherwise (25 fps on 29.97) it needs frames of the timeline. Rounded so
-    that no frame of the shots before and after gets in.
+    multiple of the other. Otherwise (25 fps on 29.97) it needs frames of the timeline. Resolve takes
+    them for frames of the timeline in any case (measured with 21.1.2). Rounded so that no frame of
+    the shots before and after gets in.
     """
     scale = fmt.rate.exact / clip.rate.exact
     ratio = max(scale, 1 / scale)
-    if abs(ratio - round(ratio)) < 0.002 * round(ratio):
+    if abs(ratio - round(ratio)) < 0.002 * round(ratio) and not (for_resolve and round(ratio) > 1):
         return clip.rate, start, start + math.ceil(length / scale), clip.frames
     first = math.ceil(start * scale)
     return fmt.rate, first, first + length, math.ceil(clip.frames * scale)
@@ -94,8 +95,11 @@ def _add_file(parent: ET.Element, clip: Clip) -> None:
         _add(sound, "channelcount", clip.file_channels)
 
 
-def timeline_xml(name: str, clip: Clip, cuts: list[Any], fmt: Format, start_tc: str, channels: list[int]) -> str:
-    """One picture track, and an audio track for each of these `channels` of the file, linked to it."""
+def timeline_xml(name: str, clip: Clip, cuts: list[Any], fmt: Format, start_tc: str, channels: list[int], for_resolve: bool = False) -> str:
+    """One picture track, and an audio track for each of these `channels` of the file, linked to it.
+
+    `for_resolve`: the program that will read it, where that makes a difference.
+    """
     unit = 2 if fmt.interlaced else 1
     first = tc_to_frames(start_tc, fmt.rate, fmt.drop)
     places = [(p.record // unit - first, p.counts // unit) for p in lay_out(cuts, clip, fmt, start_tc)]
@@ -121,7 +125,7 @@ def timeline_xml(name: str, clip: Clip, cuts: list[Any], fmt: Format, start_tc: 
         tracks += [("audio", n, _add(audio, "track")) for n in range(1, len(channels) + 1)]
 
     for n, (cut, (at, length)) in enumerate(zip(cuts, places, strict=True), 1):
-        rate, start, end, whole = _in_and_out(cut.start, length, clip, fmt)
+        rate, start, end, whole = _in_and_out(cut.start, length, clip, fmt, for_resolve)
         for kind, index, track in tracks:
             item = _add(track, "clipitem", id=f"{kind}-{index}-{n}", **({"premiereChannelType": "mono"} if kind == "audio" else {}))
             _add(item, "masterclipid", "masterclip-1")

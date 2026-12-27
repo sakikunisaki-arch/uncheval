@@ -203,7 +203,7 @@ class Decision(BaseModel):
 
 
 class Scope(BaseModel):
-    scope: Literal["review", "short"] = "review"
+    scope: Literal["review", "short", "xml"] = "review"
     ticket: str = ""
 
 

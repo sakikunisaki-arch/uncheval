@@ -2,12 +2,17 @@ import math
 import unittest
 import xml.etree.ElementTree as ET
 from fractions import Fraction
+from unittest import mock
 
+from uncheval import resolve_scripts as scripts
 from uncheval.jobs import JobError
+from uncheval.mcp_bridge import ToolResult
 from uncheval.resolve_api import Clip
 from uncheval.timecode import Format, Rate
 from uncheval.xmeml import file_url, timeline_xml
 
+from .fakes.fake_resolve import Clip as Material
+from .fakes.fake_resolve import Folder, Item, MediaPool
 from .helpers import INTERVIEW, PROGRAMME, StudioCase
 
 
@@ -165,6 +170,144 @@ class ExportTest(StudioCase):
         view = await self.finished_job("digest")
         self.jobs.get(view["id"])["clip_raw"]["audio_mapping"]["linked_audio"] = {"1": {"channels": 2, "path": "X:\\a.wav"}}
         self.assertIn("別の音声ファイル", (await self.jobs.export(view["id"], "xml"))[2])
+
+
+class IntoResolveTest(StudioCase):
+    """The same XML, read by Resolve."""
+
+    async def built(self, view):
+        shown = await self.jobs.preview(view["id"], "xml")
+        self.assertEqual(shown["errors"], [])
+        return shown, await self.jobs.build(view["id"], shown["ticket"], "xml")
+
+    def wrong(self, view):
+        return {c["label"]: c["actual"] for c in view["build"]["checks"] if not c["ok"]}, [c["problem"] for c in view["build"]["cuts"] if not c["ok"]]
+
+    async def test_a_digest(self):
+        for fps, size in (("24", (3840, 2160)), ("29.97", (1920, 1080))):
+            self.studio(fps=fps, size=size)
+            project = self.resolve.open
+            settings, others, clips = dict(project.settings), [t.uid for t in project.timelines], len(project.pool.root.clips)
+            shown, view = await self.built(await self.finished_job("digest"))
+            self.assertIn("入らないもの", [c["label"] for c in shown["changes"]])
+            self.assertEqual((view["error"], self.wrong(view), view["build"]["ok"], view["leftovers"], view["build"]["outdated"]), (None, ({}, []), True, [], False))
+            made = project.timelines[-1]
+            self.assertEqual([(i.start - made.first, i.clip.name) for i in made.video[0]][0], (0, PROGRAMME))
+            self.assertEqual([len(t) for t in made.audio], [len(view["plan"]["cuts"])] * 2)
+            self.assertEqual((project.settings, [t.uid for t in project.timelines], len(project.pool.root.clips)), (settings, [*others, made.uid], clips + 1))
+            after = await self.jobs.discard(view["id"], made.uid)
+            self.assertEqual((after["build"], [t.uid for t in project.timelines]), (None, others))
+
+    async def test_a_sorting_without_the_dropped_parts(self):
+        self.studio()
+        view = await self.finished_job("sort", INTERVIEW)
+        _, done = await self.built(view)
+        kept = [b for b in view["blocks"] if b["stage"] != "drop" and not b["empty"]]
+        made = self.resolve.open.timelines[-1]
+        self.assertEqual((done["build"]["ok"], self.wrong(done), len(made.video[0]), made.markers), (True, ({}, []), len(kept), {}))
+
+    async def test_another_frame_rate(self):
+        for name, fps in (("ドローン_5994p.mov", "29.97"), ("HDV_2997p.mov", "59.94"), ("映像のみ_50p.mov", "25"), ("街歩き_25i.mxf", "29.97"), (INTERVIEW, "29.97")):
+            self.studio()
+            view = await self.finished_job("digest", name)
+            self.jobs.configure(view["id"], {"format": {"fps": fps, "width": 1920, "height": 1080}})
+            _, view = await self.built(view)
+            self.assertTrue(view["build"] and view["build"]["ok"], (name, fps, view["error"], view["build"] and self.wrong(view)))
+
+    async def test_material_in_a_folder(self):
+        self.studio()
+        root, clip = self.resolve.open.pool.root, self.source(PROGRAMME)
+        root.folders.append(Folder("素材"))
+        root.clips.remove(clip)
+        root.folders[-1].clips.append(clip)
+        _, view = await self.built(await self.finished_job("digest"))
+        self.assertTrue(view["build"]["ok"], self.wrong(view))
+
+    async def test_what_came_out_wrong_is_said(self):
+        importing = MediaPool.ImportTimelineFromFile
+
+        def offline(pool, path, options):
+            return importing(pool, path, {**options, "sourceClipsFolders": [Folder("別")]})
+
+        def later(pool, *args):
+            made = importing(pool, *args)
+            for item in made.video[0]:
+                item.source += 1
+            return made
+
+        def mute(pool, *args):
+            made = importing(pool, *args)
+            made.audio = [[]]
+            return made
+
+        def more(pool, *args):
+            pool.root.clips.append(Material("余分.mov", "24", 10, "00:00:00:00", (1920, 1080)))
+            return importing(pool, *args)
+
+        for change, label, problem in ((offline, None, "素材につながっていません"), (later, None, "+1 フレーム"), (mute, "音声", None), (more, "メディアプールの素材", None)):
+            with self.subTest(change.__name__), mock.patch.object(MediaPool, "ImportTimelineFromFile", change):
+                self.studio()
+                _, view = await self.built(await self.finished_job("digest"))
+                labels, problems = self.wrong(view)
+                self.assertFalse(view["build"]["ok"])
+                self.assertTrue(label in labels if label else problems and all(problem in p for p in problems), (labels, problems))
+
+    async def test_every_track_gets_its_own_channel(self):
+        """Resolve leaves all but the first mono track without sound."""
+        def heard(timeline): return [{tuple(i.mapping["track_mapping"]["1"]["channel_idx"]) for i in track} for track in timeline.audio]
+        for name in (PROGRAMME, INTERVIEW):
+            self.studio()
+            _, view = await self.built(await self.finished_job("digest", name))
+            self.assertEqual((view["build"]["ok"], heard(self.resolve.open.timelines[-1])), (True, [{(1,)}, {(2,)}]), name)
+        with mock.patch.object(Item, "SetSourceAudioChannelMapping", lambda *_: False):
+            self.studio()
+            _, view = await self.built(await self.finished_job("digest"))
+            self.assertEqual(heard(self.resolve.open.timelines[-1]), [{(1,)}, {(0,)}])
+            self.assertEqual(self.wrong(view), ({"音声のチャンネル": "CH1、つながっていません"}, []))
+
+    async def test_nothing_stays_when_it_fails(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        names = [t.name for t in self.resolve.open.timelines]
+        for change, words in ((mock.patch.object(MediaPool, "ImportTimelineFromFile", lambda *_: None), "作成できませんでした"), (mock.patch.object(MediaPool, "sabotage", {"timelineResolutionWidth": "1280", "timelineFrameRate": 25.0}), "指定と違う設定")):
+            with change:
+                _, after = await self.built(view)
+            self.assertIn(words, after["error"]["message"])
+            self.assertEqual((after["build"], after["leftovers"], [t.name for t in self.resolve.open.timelines]), (None, [], names))
+
+    async def test_a_timeout_after_it_was_made(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        shown = await self.jobs.preview(view["id"], "xml")
+
+        def cut_off(script):
+            if scripts.BUILD_CREATE in script:
+                self.connection.before_script = None
+                self.resolve.open.pool.CreateEmptyTimeline(view["name"])
+                return ToolResult(False, error="timed out", uncertain=True)
+
+        self.connection.before_script = cut_off
+        with mock.patch("uncheval.builder.LOOK_AGAIN", (0,)):
+            after = await self.jobs.build(view["id"], shown["ticket"], "xml")
+        self.assertIn("XML を読み込んだ所で止まっています", after["error"]["message"])
+        self.assertEqual([x["timeline"]["name"] for x in after["leftovers"]], [view["name"]])
+
+    async def test_what_is_refused_before_anything_happens(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        ticket = (await self.jobs.preview(view["id"], "xml"))["ticket"]
+        with self.assertRaisesRegex(JobError, "内容が変わりました"):
+            await self.jobs.build(view["id"], ticket, "review")
+        self.jobs.configure(view["id"], {"format": {"fps": "25", "width": 1920, "height": 1080}})
+        shown = await self.jobs.preview(view["id"], "xml")
+        self.assertIn("fps の素材から", "".join(shown["errors"]))
+        count = len(self.resolve.open.timelines)
+        after = await self.jobs.build(view["id"], shown["ticket"], "xml")
+        self.assertIn("fps の素材から", after["error"]["message"])
+        self.assertEqual(len(self.resolve.open.timelines), count)
+        self.jobs.get(view["id"])["clip_raw"]["path"] = r"X:\cg\shot_[0001-0240].dpx"
+        with self.assertRaisesRegex(JobError, "直接作成"):
+            await self.jobs.preview(view["id"], "xml")
 
 
 if __name__ == "__main__":

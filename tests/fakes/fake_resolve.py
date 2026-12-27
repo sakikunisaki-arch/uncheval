@@ -18,12 +18,14 @@ import json
 import math
 import re
 import struct
+import xml.etree.ElementTree as ET
 import zlib
 from fractions import Fraction
 from itertools import count
 from typing import Any
 
 from uncheval.timecode import Rate, frames_to_tc, tc_to_frames
+from uncheval.xmeml import file_url
 
 _ids = count(1)
 
@@ -185,6 +187,7 @@ class Item:
         self.uid, self.enabled, self.color, self.fades, self.mapping = _uid("item"), True, "", {"FadeIn": 0, "FadeOut": 0}, None
         self.mates: set[str] = set()  # placed together with this one: linked, wherever they go
         self.timeline: Timeline | None = None
+        self.imported = False  # from an XML, where the seconds are told without the half frame
 
     def GetUniqueId(self): return self.uid
     def GetType(self): return self.kind
@@ -257,7 +260,7 @@ class Item:
         return item
 
     @property
-    def _middle(self) -> Fraction: return Fraction(1, 2) if self.clip.fields or not self.timeline.same_rate(self.clip) else Fraction(0)
+    def _middle(self) -> Fraction: return Fraction(1, 2) if not self.imported and (self.clip.fields or not self.timeline.same_rate(self.clip)) else Fraction(0)
 
     def shown(self) -> tuple[int, int]:
         """Not a call of Resolve: the first and the last frame of the clip that a viewer sees."""
@@ -281,6 +284,8 @@ class Item:
             return False
         self.enabled = bool(value)
         return True
+
+    def GetSourceAudioChannelMapping(self): return json.dumps(self.mapping) if self.mapping else ""
 
     def SetClipColor(self, value): self.color = value; return True
 
@@ -621,7 +626,37 @@ class MediaPool:
         custom = any(project.settings[k] != v for k, v in settings.items())
         timeline = Timeline(project, name, settings if custom else {}, int(get("frame")) * (2 if interlaced else 1), custom)
         project.add(timeline)
+        self._read_cuts(ET.fromstring(xml.split("<!DOCTYPE xmeml>")[1]), timeline, options or {})
         return timeline
+
+    def _read_cuts(self, root, timeline, options):
+        """Material is found by its file, only in the folders that are named. Otherwise the clip is offline (as documented).
+
+        The number of a channel is looked for in the first audio track of the material, and 0 is no channel.
+        In points are taken for frames of the timeline, whatever rate the clip names (both measured).
+        """
+        files = {f.get("id"): f.findtext("pathurl") for f in root.iter("file") if f.find("pathurl") is not None}
+        known = {file_url(c.path): c for folder in options.get("sourceClipsFolders") or [self.root] for c in folder.clips if c.timeline is None}
+        field, placed = 2 if timeline.interlaced else 1, {}
+        for kind in ("video", "audio"):
+            for n, track in enumerate(root.findall(f"sequence/media/{kind}/track")):
+                if n >= timeline.GetTrackCount(kind):
+                    timeline.AddTrack(kind, "mono")
+                for el in track.findall("clipitem"):
+                    clip = known.get(files[el.find("file").get("id")])
+                    number = lambda tag: int(el.findtext(tag))  # noqa: B023, E731
+                    span = (timeline.first + number("start") * field, timeline.first + number("end") * field)
+                    a = (clip.first if clip else 0) + Fraction(number("in")) * (clip.rate.exact * field / timeline.rate.exact if clip else 1)
+                    item = Item(kind, clip, *span, a, a + (Fraction(span[1] - span[0]) / timeline.counts_per(clip) if clip else 0), name=el.findtext("name"))
+                    item.imported = True
+                    if kind == "audio":
+                        index = int(el.findtext("sourcetrack/trackindex"))
+                        channel = index if clip and index <= (2 if clip.audio[0] == "stereo" else 1) else 0
+                        item.mapping = {"track_mapping": {"1": {"channel_idx": [channel], "mute": False, "type": "mono"}}}
+                    timeline.place(item, timeline._tracks(kind)[n])
+                    placed[el.get("id")] = (item, [link.findtext("linkclipref") for link in el.findall("link")])
+        for item, links in placed.values():
+            item.mates = {placed[name][0].uid for name in links}
 
     def CreateEmptyTimeline(self, name):
         if name in [t.name for t in self.project.timelines]:

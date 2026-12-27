@@ -763,17 +763,18 @@ class Jobs:
     # -- building ---------------------------------------------------------------------------------
 
     def _build_input(self, job: dict[str, Any], scope: str) -> tuple[list[Any], builder.Options]:
+        """`scope`: "review" has everything. "short" is without the dropped blocks, and "xml" as well, with straight cuts only."""
         params, clip = job["params"], self._clip(job)
         if job["kind"] == "digest":
-            options = builder.Options(job["name"], job["start_tc"], params["audio"], params["crossfade_seconds"], params["fade_out_seconds"])
-            return list(self._cuts(job)), options
+            fades = (params["crossfade_seconds"], params["fade_out_seconds"]) if scope != "xml" else (0.0, 0.0)
+            return list(self._cuts(job)), builder.Options(job["name"], job["start_tc"], params["audio"], *fades)
         colors = {"keep": "Teal", "check": "Yellow", "drop": "Brown"}
         markers = {"check": "Yellow", "drop": "Red"}
         cuts: list[Any] = []
         marks: list[dict[str, Any]] = []
         blocks = self._blocks(job)
         for block, (a, b) in zip(blocks, sorting.effective_ranges(blocks, params, clip), strict=True):
-            if b <= a or (scope == "short" and block.stage == "drop"):
+            if b <= a or (scope != "review" and block.stage == "drop"):
                 continue
             cuts.append(_Span(a, b))
             mark: dict[str, Any] = {"color": colors[block.stage], "disable": block.stage == "drop"}
@@ -781,7 +782,7 @@ class Jobs:
                 name, more = block.label()
                 mark["marker"] = {"color": markers[block.stage], "name": name[:80], "note": "\n".join([f"素材 {clip.tc(a)} – {clip.tc(b)}", *more])[:300]}
             marks.append(mark)
-        return cuts, builder.Options(job["name"], job["start_tc"], "auto", 0.0, 0.0, marks)
+        return cuts, builder.Options(job["name"], job["start_tc"], "auto", 0.0, 0.0, marks if scope != "xml" else [])
 
     def _ticket(self, job: dict[str, Any], scope: str) -> str:
         """Fingerprint of exactly what was shown for approval."""
@@ -798,8 +799,10 @@ class Jobs:
         job = self._editable(job_id)
         cuts, options = self._build_input(job, scope)
         names = [t["name"] for t in (await self.api.timelines(job["project"]["id"]))["timelines"]]
-        clip = self._clip(job)
-        shown = builder.preview(cuts, clip, self._format(job), options, names)
+        clip = await self._with_file(job) if scope == "xml" else self._clip(job)
+        shown = builder.preview(cuts, clip, self._format(job), options, names, self._channels(clip, options) if scope == "xml" else None)
+        if scope == "xml" and (missing := self._missing_sound(clip)):
+            shown["warnings"].append(missing)
         if job["kind"] == "digest" and cuts:
             plan = digest.describe(cuts, self._target(job), clip, self._format(job), job["start_tc"])
             if off := plan["difference"]:
@@ -834,7 +837,14 @@ class Jobs:
         try:
             async with self._queue:
                 opened = (await self.api.refresh() or {}).get("timeline") or {}
-                report = await builder.build(self.api, job["project"]["id"], self._clip(job), cuts, self._format(job), options, lambda label: self._step(job, label), created)
+                clip, fmt = self._clip(job), self._format(job)
+                what = (self.api, job["project"]["id"], clip, cuts, fmt, options)
+                if scope == "xml":
+                    channels = self._channels(clip, options)
+                    write = lambda shape: timeline_xml(options.name, clip, cuts, shape, options.start_tc, channels, for_resolve=True)  # noqa: E731
+                    report = await builder.build_from_xml(*what, write, channels, lambda label: self._step(job, label), created)
+                else:
+                    report = await builder.build(*what, lambda label: self._step(job, label), created)
             job["build"] = {**report, "at": time.time(), "scope": scope, "content": self._content(job, scope), "previous_timeline": opened.get("id")}
             job["leftovers"] = known
             job["name"] = self._default_name(job)
@@ -914,16 +924,23 @@ class Jobs:
 
     async def _xml(self, job: dict[str, Any]) -> tuple[str, str]:
         """The cuts as a timeline. Dropped blocks are left out."""
-        cuts, options = self._build_input(job, "short")
+        cuts, options = self._build_input(job, "xml")
         if not cuts:
             raise JobError("書き出すカットがありません。")
         clip, fmt = await self._with_file(job), self._format(job)
         if reason := builder.refusal(clip, fmt):
             raise JobError(reason)
-        _, pair = builder.audio_plan(clip, options.audio)
-        text = timeline_xml(options.name or job["title"], clip, cuts, fmt, options.start_tc, clip.heard[:2] if pair else clip.heard)
+        return timeline_xml(options.name or job["title"], clip, cuts, fmt, options.start_tc, self._channels(clip, options)), self._missing_sound(clip)
+
+    @staticmethod
+    def _channels(clip: Clip, options: builder.Options) -> list[int]:
+        """Channels of the file that go into an XML."""
+        return clip.heard[:2] if builder.audio_plan(clip, options.audio)[1] else clip.heard
+
+    @staticmethod
+    def _missing_sound(clip: Clip) -> str:
         linked = (clip.raw.get("audio_mapping") or {}).get("linked_audio")
-        return text, "音声は、映像のファイルに入っているものだけです。リンクした別の音声ファイルは入っていません。" if linked else ""
+        return "音声は、映像のファイルに入っているものだけです。リンクした別の音声ファイルは入っていません。" if linked else ""
 
     async def _with_file(self, job: dict[str, Any]) -> Clip:
         """The clip with the place of its file. Jobs from before the XML export have to look it up."""
@@ -937,7 +954,7 @@ class Jobs:
         clip = self._clip(job)
         path = clip.raw["path"]
         if not path or NUMBERED_STILLS.search(path):
-            raise JobError("この素材は1つの映像ファイルではない（複合クリップ、連番の画像など）ため、XML では書き出せません。CSV を使ってください。")
+            raise JobError("この素材は1つの映像ファイルではない（複合クリップ、連番の画像など）ため、XML にできません。CSV で書き出すか、Resolve に直接作成してください。")
         return clip
 
 
