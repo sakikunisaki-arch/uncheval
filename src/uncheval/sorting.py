@@ -13,10 +13,11 @@ from dataclasses import asdict, dataclass
 from itertools import groupby
 from typing import Any
 
+from .i18n import meant, tr
 from .prompts import NO_PICTURE, SPOKEN_REASONS, STAGES
 from .resolve_api import Clip
 from .timecode import length_label, seconds_to_frames
-from .transcript import Line, longest_silences
+from .transcript import Line, longest_silences, short
 
 STAGE_LABELS = {"keep": "残す", "check": "要確認", "drop": "外す候補"}
 
@@ -33,6 +34,7 @@ DEFAULTS: dict[str, Any] = {
     "min_confidence": 70,  # a drop suggestion below this goes to "check"
     "handle_seconds": 1.0,  # kept on both sides of everything that is dropped
     "min_drop_seconds": 2.0,  # shorter gaps (after handles) are not worth a cut
+    "speech": "ja",  # the language that is spoken, see hearing.py. This one for jobs from before there was a choice
     "use_transcript": True,
     "use_vision": True,
     "brief": "",
@@ -83,17 +85,17 @@ class Block:
         return bool(self.confidence or self.why) and self.note != UNJUDGED
 
     def to_dict(self) -> dict[str, Any]:
-        return {**asdict(self), "judged": self.judged}
+        return {**asdict(self), "note": tr(self.note), "judged": self.judged}
 
     def label(self) -> tuple[str, list[str]]:
         """Why this piece is where it is and who said so: a title and more lines, for a marker."""
-        stage = STAGE_LABELS[self.stage]
+        stage = tr(STAGE_LABELS[self.stage])
         if self.human and self.suggested != self.stage:
-            asked = f"モデルの判定は「{STAGE_LABELS[self.suggested]}」{f'（{self.why}）' if self.why else ''}"
-            return f"{stage}: 人が判定", [asked] if self.judged else []
-        reason = self.reason if self.reason != "なし" else self.note or self.why or "理由なし"
-        sure = "・人が確認" if self.human else f"・確信度 {self.confidence}%" if self.confidence else ""
-        return f"{stage}: {reason}{sure}", [x for x in (self.why, "" if self.human else self.note) if x and x != reason]
+            asked = tr("モデルの判定は「{0}」{1}", tr(STAGE_LABELS[self.suggested]), tr("（{0}）", self.why) if self.why else '')
+            return tr("{0}: 人が判定", stage), [asked] if self.judged else []
+        reason = tr(self.reason) if self.reason != "なし" else tr(self.note) or self.why or tr("理由なし")
+        sure = tr("・人が確認") if self.human else tr("・確信度 {0}%", self.confidence) if self.confidence else ""
+        return f"{stage}: {reason}{sure}", [x for x in (self.why, "" if self.human else tr(self.note)) if x and x != reason]
 
 
 def read_verdicts(answer: Any, first: int, last: int) -> dict[int, Verdict]:
@@ -109,13 +111,13 @@ def read_verdicts(answer: Any, first: int, last: int) -> dict[int, Verdict]:
             confidence = max(0, min(100, int(float(item.get("confidence") or 0))))
         except (KeyError, TypeError, ValueError):
             continue
-        stage = STAGES.get(str(item.get("stage")), str(item.get("stage")))
+        stage = STAGES.get(meant(item.get("stage"), STAGES), str(item.get("stage")))
         if stage not in STAGE_LABELS or a > b:
             continue
-        reason = str(item.get("reason") or "なし")
+        reason = meant(item.get("reason"), SPOKEN_REASONS) or "なし"
         same = item.get("same_as")
         for n in range(max(a, first), min(b, last) + 1):
-            new = Verdict(stage, reason if reason in SPOKEN_REASONS else "なし", confidence, str(item.get("why") or "")[:80], int(same) if isinstance(same, int) else 0)
+            new = Verdict(stage, reason, confidence, short(str(item.get("why") or ""), 80), int(same) if isinstance(same, int) else 0)
             old = out.get(n)
             # Two answers for one line: the more careful one counts.
             if old is None or ("drop", "keep", "check").index(new.stage) > ("drop", "keep", "check").index(old.stage):
@@ -135,11 +137,11 @@ def apply_rules(lines: list[Line], verdicts: dict[int, Verdict], params: dict[st
         if verdict.stage == "drop":
             problem = ""
             if verdict.confidence < params["min_confidence"]:
-                problem = f"確信度が {params['min_confidence']}% 未満"
+                problem = tr("確信度が {0}% 未満", params['min_confidence'])
             elif line.unreliable:
-                problem = f"文字起こしが不確か（{line.unreliable}）"
+                problem = tr("文字起こしが不確か（{0}）", tr(line.unreliable))
             elif verdict.reason == "なし":
-                problem = "理由がない"
+                problem = tr("理由がない")
             if problem:
                 verdict = Verdict("check", verdict.reason, verdict.confidence, verdict.why, verdict.same_as, "drop", problem)
         result[line.n] = verdict
@@ -201,7 +203,7 @@ def make_blocks(lines: list[Line], verdicts: dict[int, Verdict], params: dict[st
 def decide(verdicts: dict[int, Verdict], first: int, last: int, stage: str) -> None:
     """A person's decision about lines first..last. The model's opinion stays on record."""
     if stage not in STAGE_LABELS:
-        raise ValueError("段階は「残す」「要確認」「外す候補」のどれかです。")
+        raise ValueError(tr("段階は「残す」「要確認」「外す候補」のどれかです。"))
     for n in range(first, last + 1):
         v = verdicts.get(n)
         if v is not None:
@@ -294,31 +296,31 @@ def apply_pictures(lines: list[Line], verdicts: dict[int, Verdict], looks: list[
     best = {n: max(int(view["picture"]) for view in rows) for n, rows in views.items()}
     for n, rows in views.items():
         v = verdicts[n]
-        v.picture, v.text_strength, v.what = best[n], max(int(view["text"]) for view in rows), str(rows[0].get("what") or "")[:40]
+        v.picture, v.text_strength, v.what = best[n], max(int(view["text"]) for view in rows), short(str(rows[0].get("what") or ""), 40)
         if v.human:
             continue
         if v.stage == "drop":
             if best[n] >= (2 if n in silent or v.reason == "無音・待機" else 3) and (n in silent or v.reason not in _TAKES):
-                v.stage, v.asked, v.note = "check", "drop", "画に価値がありそう"
+                v.stage, v.asked, v.note = "check", "drop", tr("画に価値がありそう")
         elif v.stage == "check" and not v.asked and n in silent:
             _judge_silence(v, len(rows) > 1 or any(m in silent and best.get(m) == 0 for m in (n - 1, n + 1)), params)
 
 
 def _judge_silence(v: Verdict, confirmed: bool, params: dict[str, Any]) -> None:
     """Silence that the words left open. `confirmed`: more than one still says the same."""
-    what = f"（{v.what}）" if v.what else ""
+    what = tr("（{0}）", v.what) if v.what else ""
     if (v.picture or 0) >= 2 and (v.text_strength or 0) >= 2:
-        v.note = "テロップが強い画"
+        v.note = tr("テロップが強い画")
     elif (v.picture or 0) >= 2:
-        v.stage, v.confidence, v.why, v.note = "keep", PICTURE_CONFIDENCE, f"画が良い{what}", ""
+        v.stage, v.confidence, v.why, v.note = "keep", PICTURE_CONFIDENCE, tr("画が良い{0}", what), ""
     elif v.picture == 1:
-        v.note = "地味だが使えそうな画" if v.note in ("", UNJUDGED) else v.note
+        v.note = tr("地味だが使えそうな画") if v.note in ("", UNJUDGED) else v.note
     elif not confirmed:
-        v.note = "画が使えない可能性"
+        v.note = tr("画が使えない可能性")
     elif PICTURE_CONFIDENCE < params["min_confidence"]:
-        v.note = f"画だけの判断は確信度 {PICTURE_CONFIDENCE}%"
+        v.note = tr("画だけの判断は確信度 {0}%", PICTURE_CONFIDENCE)
     else:
-        v.stage, v.reason, v.confidence, v.why, v.note = "drop", NO_PICTURE, PICTURE_CONFIDENCE, f"見た画が成立していない{what}", ""
+        v.stage, v.reason, v.confidence, v.why, v.note = "drop", NO_PICTURE, PICTURE_CONFIDENCE, tr("見た画が成立していない{0}", what), ""
 
 
 def spare_unseen(lines: list[Line], verdicts: dict[int, Verdict]) -> dict[int, Verdict]:

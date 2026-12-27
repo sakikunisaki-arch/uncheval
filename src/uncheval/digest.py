@@ -13,15 +13,17 @@ from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from typing import Any
 
+from .i18n import meant, tr
 from .prompts import ROLES
 from .resolve_api import Clip
 from .timecode import Format, Rate, length_label, length_to_frames, seconds_to_frames
-from .transcript import Line, clock
+from .transcript import Line, clock, short
 
 DEFAULTS: dict[str, Any] = {
     "seconds": 30.0,
     "cuts": 0,  # 0 = derived from the length
     "brief": "",
+    "speech": "ja",  # the language that is spoken, see hearing.py. This one for jobs from before there was a choice
     "use_transcript": True,
     "use_vision": True,
     "crossfade_frames": 8,  # of the timeline; `fades` gives those that suit its rate
@@ -149,16 +151,16 @@ def read_outline(answer: Any, most: int) -> dict[str, Any] | None:
         return None
     parts = []
     for item in answer.get("parts") if isinstance(answer.get("parts"), list) else []:
-        tells = str(item.get("tells") or "").strip()[:80] if isinstance(item, dict) else ""
+        tells = short(str(item.get("tells") or "").strip(), 80) if isinstance(item, dict) else ""
         if tells:
             scene = item.get("scene") if isinstance(item.get("scene"), int) else 0
-            parts.append({"role": item.get("role") if item.get("role") in ROLES else "話題", "tells": tells, "shows": str(item.get("shows") or "").strip()[:60], "scene": scene})
-    summary = str(answer.get("summary") or "").strip()[:600]
+            parts.append({"role": meant(item.get("role"), ROLES) or "話題", "tells": tells, "shows": short(str(item.get("shows") or "").strip(), 60), "scene": scene})
+    summary = short(str(answer.get("summary") or "").strip(), 600)
     if not summary or not parts:
         return None
     if len(parts) > most:  # the last one is the ending
         parts = [*parts[: most - 1], parts[-1]] if most > 1 else parts[:1]
-    scenes = [str(s).strip()[:60] for s in answer.get("scenes")] if isinstance(answer.get("scenes"), list) else []
+    scenes = [short(str(s).strip(), 60) for s in answer.get("scenes")] if isinstance(answer.get("scenes"), list) else []
     for n, scene in enumerate(scenes[:most], 1):
         if not scene or any(p["scene"] == n or scene in (p["tells"], p["shows"]) for p in parts):
             continue
@@ -168,14 +170,14 @@ def read_outline(answer: Any, most: int) -> dict[str, Any] | None:
                 break
             del parts[spare[-1]]
         parts.insert(max(1, len(parts) - 1), {"role": "見せ場", "tells": scene, "shows": scene, "scene": n})
-    return {"summary": summary, "theme": str(answer.get("theme") or "").strip()[:120], "parts": [{k: p[k] for k in ("role", "tells", "shows")} for p in parts]}
+    return {"summary": summary, "theme": short(str(answer.get("theme") or "").strip(), 120), "parts": [{k: p[k] for k in ("role", "tells", "shows")} for p in parts]}
 
 
 def outline_for_model(outline: dict[str, Any] | None) -> str:
     if not outline:
         return ""
-    parts = "\n".join(f"{i}. {part['role']}: {part['tells']}" + (f"（画: {part['shows']}）" if part.get("shows") else "") for i, part in enumerate(outline["parts"], 1))
-    return f"番組の要約: {outline['summary']}\n主題: {outline['theme']}\n構成案:\n{parts}\n"
+    parts = "\n".join(f"{i}. {tr(part['role'])}: {part['tells']}" + (tr("（画: {0}）", part['shows']) if part.get("shows") else "") for i, part in enumerate(outline["parts"], 1))
+    return tr("番組の要約: {0}\n主題: {1}\n構成案:\n{2}\n", outline['summary'], outline['theme'], parts)
 
 
 def read_picks(answer: Any, lines: list[Line], first: int, last: int, clip: Clip, start_number: int, parts: int = 0) -> list[Candidate]:
@@ -193,16 +195,16 @@ def read_picks(answer: Any, lines: list[Line], first: int, last: int, clip: Clip
         a, b = max(first, min(a, b)), min(last, max(a, b))
         if a > b:
             continue
-        role = item.get("role") if item.get("role") in ROLES else "話題"
+        role = meant(item.get("role"), ROLES) or "話題"
         # A range that is too long keeps its beginning, line by line.
         while b > a and lines[b - 1].end - lines[a - 1].start > longest:
             b -= 1
-        found = speech_candidate(start_number + len(out), lines, a, b, role, score, str(item.get("reason") or "")[:60], clip)
+        found = speech_candidate(start_number + len(out), lines, a, b, role, score, short(str(item.get("reason") or ""), 60), clip)
         if not found or found.end - found.start < shortest:
             continue
         if any(lines[n - 1].unreliable for n in range(found.line_from, found.line_to + 1)):
             found.score = max(1, found.score - 1)
-            found.reason = f"{found.reason}（聞き取り不確か）"
+            found.reason = tr("{0}（聞き取り不確か）", found.reason)
         found.told = [part] if 1 <= part <= parts else []
         out.append(found)
     return out
@@ -301,12 +303,12 @@ def cover(order: list[Candidate], pool: list[Candidate], fitting: dict[int, dict
 def candidate_for_model(c: Candidate, clip: Clip, heard: bool = True) -> str:
     """`heard`: somebody listened, so that a picture without words is known to have none."""
     seconds = (c.end - c.start) / float(clip.rate.exact)
-    text = (c.text if len(c.text) <= 90 else f"{c.text[:90]}…") if c.kind == "speech" else f"{'（語りなし）' if heard else ''}{c.what or '画'}"
+    text = (c.text if (cut := short(c.text, 90)) == c.text else f"{cut}…") if c.kind == "speech" else f"{tr('（語りなし）') if heard else ''}{c.what or tr('画')}"
     if c.kind == "speech" and c.what:
-        text += f"／画: {c.what}"
-    parts = "、".join(f"構成{'・'.join(map(str, those))}の{what}" for those, what in ((c.told, "話"), (c.shown, "画")) if those)
-    role = f"{c.role}（{parts}）" if parts else c.role
-    return f"{c.n}|{role}|{clock(c.start, clip)}|{seconds:.1f}秒|{c.score}|{text}"
+        text += tr("／画: {0}", c.what)
+    parts = tr("、").join(tr("構成{0}の{1}", tr("・##parts").join(map(str, those)), what) for those, what in ((c.told, tr("話##told")), (c.shown, tr("画##told"))) if those)
+    role = tr("{0}（{1}）", tr(c.role), parts) if parts else tr(c.role)
+    return tr("{0}|{1}|{2}|{3:.1f}秒|{4}|{5}", c.n, role, clock(c.start, clip), seconds, c.score, text)
 
 
 def read_order(answer: Any, candidates: list[Candidate]) -> list[Candidate]:
@@ -317,8 +319,8 @@ def read_order(answer: Any, candidates: list[Candidate]) -> list[Candidate]:
             c = known.pop(int(item["c"]))
         except (KeyError, TypeError, ValueError):
             continue
-        c.role = item.get("role") if item.get("role") in ROLES else c.role
-        c.reason = str(item.get("why") or "")[:60] or c.reason
+        c.role = meant(item.get("role"), ROLES) or c.role
+        c.reason = short(str(item.get("why") or ""), 60) or c.reason
         out.append(c)
     return out
 
@@ -441,7 +443,7 @@ def fit(cuts: list[Cut], target: int, clip: Clip) -> int:
 def to_cut(c: Candidate, number: int) -> Cut:
     notes = []
     if (c.text_strength or 0) >= 2:
-        notes.append("テロップが目立つ画です。文字を除いても使えるか確かめてください。")
+        notes.append(tr("テロップが目立つ画です。文字を除いても使えるか確かめてください。"))
     return Cut(f"c{number}", c.kind, c.role, c.reason, c.text or c.what, c.line_from, c.line_to, c.start, c.end, c.low, c.high, c.start, c.end, c.score, False, notes, sorted(c.parts))
 
 
@@ -494,7 +496,7 @@ def make_plan(order: list[Candidate], pool: list[Candidate], target: int, clip: 
                 chosen[i], unused[k] = unused[k], chosen[i]
                 continue
         chosen.remove(weakest)
-        notes.append(f"長さに収まらないため、候補「{(weakest.text or weakest.what or weakest.reason)[:18]}」は入れていません。")
+        notes.append(tr("長さに収まらないため、候補「{0}」は入れていません。", (weakest.text or weakest.what or weakest.reason)[:18]))
     # Too short: add candidates, as long as they fit. The opening and the closing cut stay.
     while unused and (have := longest_of(chosen)) < target:
         room = target - shortest(chosen)
@@ -506,7 +508,7 @@ def make_plan(order: list[Candidate], pool: list[Candidate], target: int, clip: 
         unused.remove(extra)
         earlier = [i for i, c in enumerate(chosen[:-1]) if c.start < extra.start]
         chosen.insert(max(earlier, key=lambda i: chosen[i].start, default=0) + 1, extra)
-        notes.append("指定の長さに足りないため、強い候補を加えました。")
+        notes.append(tr("指定の長さに足りないため、強い候補を加えました。"))
     # Still too short, and nothing fits any more: exchange one cut for a longer one.
     if unused and longest_of(chosen) < target:
         most = sum(alone(c).longest for c in chosen)
@@ -514,15 +516,15 @@ def make_plan(order: list[Candidate], pool: list[Candidate], target: int, clip: 
         for _, i, k in sorted(swaps, key=lambda s: -s[0]):
             others = [*chosen[:i], unused[k], *chosen[i + 1 :]]
             if shortest(others) <= target <= longest_of(others):
-                notes.append("指定の長さに合わせるため、候補を1つ入れ替えました。")
+                notes.append(tr("指定の長さに合わせるため、候補を1つ入れ替えました。"))
                 chosen = others
                 break
     cuts = [to_cut(c, n) for n, c in enumerate(chosen, 1)]
     missing = fit(cuts, target, clip)
     if missing > 0:
-        notes.append(f"候補だけでは {length_label(missing, clip.rate)} 足りません。カットを足すか、長さを変えてください。")
+        notes.append(tr("候補だけでは {0} 足りません。カットを足すか、長さを変えてください。", length_label(missing, clip.rate)))
     elif missing < 0:
-        notes.append(f"指定より {length_label(-missing, clip.rate)} 長くなっています。カットを減らすか、長さを変えてください。")
+        notes.append(tr("指定より {0} 長くなっています。カットを減らすか、長さを変えてください。", length_label(-missing, clip.rate)))
     return cuts, list(dict.fromkeys(notes))
 
 
@@ -546,10 +548,10 @@ def update_cuts(current: list[Cut], wanted: list[dict[str, Any]], clip: Clip) ->
     for row in wanted:
         cut = known.pop(str(row.get("id")), None)
         if cut is None:
-            raise ValueError("計画にないカットが指定されました。画面を開き直してください。")
+            raise ValueError(tr("計画にないカットが指定されました。画面を開き直してください。"))
         start, end = int(row.get("start", cut.start)), int(row.get("end", cut.end))
         if not (0 <= start < end <= clip.frames):
-            raise ValueError(f"素材の範囲を外れています（{cut.id}）。")
+            raise ValueError(tr("素材の範囲を外れています（{0}）。", cut.id))
         if bool(row.get("locked", cut.locked)) != cut.locked:
             cut.locked = not cut.locked
         elif (start, end) != (cut.start, cut.end):
@@ -579,13 +581,13 @@ def describe(cuts: list[Cut], target: int, clip: Clip, fmt: Format, start_tc: st
         warnings = list(cut.notes)
         if cut.start > cut.core_start or cut.end < cut.core_end:
             if cut.kind == "speech":
-                warnings.append("発話の途中で切れる位置です。")
+                warnings.append(tr("発話の途中で切れる位置です。"))
         if cut.start < cut.low or cut.end > cut.high:
-            warnings.append("前後の別の発話が入る可能性があります。")
+            warnings.append(tr("前後の別の発話が入る可能性があります。"))
         if cut.length < seconds_to_frames(1.0, clip.rate):
-            warnings.append("1秒より短いカットです。")
+            warnings.append(tr("1秒より短いカットです。"))
         if any(j != i and cut.start < o.end and o.start < cut.end for j, o in enumerate(cuts)):
-            warnings.append("ほかのカットと同じ場所を使っています。")
+            warnings.append(tr("ほかのカットと同じ場所を使っています。"))
         rows.append(
             {
                 **asdict(cut),

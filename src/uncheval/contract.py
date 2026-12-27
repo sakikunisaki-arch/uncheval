@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from .config import NEIGHBOUR
+from .i18n import tr
 from .mcp_bridge import ToolInfo
 from .tool_policy import BLOCKED, READ, outdated, risk_of, simplify
 
@@ -102,20 +103,20 @@ def unfit(tools: dict[str, ToolInfo], version: str) -> dict[str, str]:
         elif name in NEIGHBOURS:
             wanted = written(NEIGHBOURS[name])
         else:
-            reasons[name] = "このアプリが内容を知らないツールのため、使えません。"
+            reasons[name] = tr("このアプリが内容を知らないツールのため、使えません。")
             continue
         if outdated(name, version):
-            reasons[name] = f"つながっている {NEIGHBOUR} は古い版（{version}）で、リンクしたクリップが予告と違う長さになるため、使えません。サーバーを新しい版にして、つなぎ直してください。"
+            reasons[name] = tr("つながっている {0} は古い版（{1}）で、リンクしたクリップが予告と違う長さになるため、使えません。サーバーを新しい版にして、つなぎ直してください。", NEIGHBOUR, version)
         elif different := _differences(wanted, there):
-            reasons[name] = f"サーバーの引数が、このアプリの想定と違うため、使えません（{different}）。"
+            reasons[name] = tr("サーバーの引数が、このアプリの想定と違うため、使えません（{0}）。", different)
     return reasons
 
 
 def _differences(wanted: dict[str, str], there: dict[str, str]) -> str:
     """In words, or an empty string."""
     found = {
-        "ない引数": [name for name in wanted if name not in there],
-        "知らない引数": [name for name in there if name not in wanted],
-        "形や既定値の違う引数": [name for name in wanted if name in there and wanted[name] != there[name]],
+        tr("ない引数"): [name for name in wanted if name not in there],
+        tr("知らない引数"): [name for name in there if name not in wanted],
+        tr("形や既定値の違う引数"): [name for name in wanted if name in there and wanted[name] != there[name]],
     }
-    return "。".join(f"{label}: {'、'.join(names)}" for label, names in found.items() if names)
+    return tr("。").join(f"{label}: {tr('、').join(names)}" for label, names in found.items() if names)

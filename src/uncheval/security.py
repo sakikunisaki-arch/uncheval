@@ -17,6 +17,8 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse, RedirectResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .i18n import tr
+
 COOKIE = "uncheval"
 HEADER = "x-uncheval"
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -61,7 +63,7 @@ class LocalWindowOnly:
 
         cookie = SimpleCookie(headers.get("cookie", "")).get(COOKIE)
         if not self._matches(cookie.value if cookie else ""):
-            await JSONResponse({"ok": False, "error": "アプリのウィンドウ以外からは使えません。"}, status_code=401)(scope, receive, send)
+            await JSONResponse({"ok": False, "error": tr("アプリのウィンドウ以外からは使えません。")}, status_code=401)(scope, receive, send)
             return
 
         async def secured(message: Message) -> None:
@@ -85,15 +87,15 @@ class LocalWindowOnly:
             parts = urlsplit(f"//{host}")
             name, port = parts.hostname, parts.port or 80
         except ValueError:
-            return "Host が正しくありません。"
+            return tr("Host が正しくありません。")
         server = scope.get("server") or (None, None)
         if name not in LOOPBACK or (server[1] is not None and port != server[1]):
-            return "このアドレスからは使えません。"
+            return tr("このアドレスからは使えません。")
         origin = headers.get("origin")
         if origin and origin != f"http://{host}":
-            return "別のページからの要求は受け付けません。"
+            return tr("別のページからの要求は受け付けません。")
         if headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
-            return "別のページからの要求は受け付けません。"
+            return tr("別のページからの要求は受け付けません。")
         if scope["method"] not in ("GET", "HEAD") and headers.get(HEADER) != "1":
-            return "アプリの画面以外からの変更は受け付けません。"
+            return tr("アプリの画面以外からの変更は受け付けません。")
         return ""

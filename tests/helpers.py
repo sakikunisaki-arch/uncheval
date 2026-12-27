@@ -17,6 +17,7 @@ from uncheval import agent as chat
 from uncheval.agent import Agent
 from uncheval.config import AppConfig
 from uncheval.events import EventHub
+from uncheval.i18n import set_language
 from uncheval.jobs import Jobs
 from uncheval.llm import LLMClient
 from uncheval.resolve_api import Clip, ResolveApi
@@ -49,6 +50,8 @@ class HomeCase(unittest.TestCase):
         ):
             patch.start()
             self.addCleanup(patch.stop)
+        set_language("ja")
+        self.addCleanup(set_language, "ja")
 
 
 def broadcast_timeline(resolve, name="放送", clip="島の灯台_PGM.mxf", count=6, length=60, interlaced=True):
@@ -69,7 +72,7 @@ class StudioCase(HomeCase, unittest.IsolatedAsyncioTestCase):
 
     def studio(self, replies: list[Any] | None = None, *, fps: str = "24", size: tuple[int, int] = (3840, 2160), apart: bool = False, **llm: Any) -> None:
         """One connection does everything, or, `apart`, one runs the scripts (`self.official`) and the other one has the chat's tools."""
-        self.config = AppConfig(llm_base_url="http://127.0.0.1:1/v1")
+        self.config = AppConfig(language="ja", llm_base_url="http://127.0.0.1:1/v1")
         self.resolve = demo(fps, size)
         self.connection = FakeConnection(None if apart else self.resolve, sibling_tools(self.resolve))
         self.official = FakeConnection(self.resolve) if apart else self.connection

@@ -1,6 +1,8 @@
 // Building blocks for the interface. Text always goes in as text, never as markup, so that
 // names of clips and answers of a model cannot change the page.
 
+import { t } from "./i18n.js";
+
 const SVG = "http://www.w3.org/2000/svg";
 
 function fill(el, props, children) {
@@ -58,7 +60,7 @@ export function show(el, ...children) {
 // -- short messages --------------------------------------------------------------------------
 
 export function toast(text, { kind = "", action, seconds } = {}) {
-  const el = h("div", { class: `toast ${kind}` }, h("p", {}, text), action && button(action.label, () => (action.run(), el.remove()), { small: true }), button("", () => el.remove(), { icon: "remove", title: "閉じる", kind: "quiet", small: true }));
+  const el = h("div", { class: `toast ${kind}` }, h("p", {}, text), action && button(action.label, () => (action.run(), el.remove()), { small: true }), button("", () => el.remove(), { icon: "remove", title: t("閉じる"), kind: "quiet", small: true }));
   // A dialog lies above the page and its messages, so it gets its own place for them.
   const dialog = [...document.querySelectorAll("dialog[open]")].at(-1);
   const place = dialog ? dialog.querySelector(".toasts") || dialog.appendChild(h("div", { class: "toasts", "aria-live": "polite" })) : document.getElementById("toasts");
@@ -87,7 +89,7 @@ export async function doing(el, action) {
 // -- dialogs and menus -----------------------------------------------------------------------
 
 export function openDialog({ title, body, footer, wide, onclose }) {
-  const el = h("dialog", { class: `dialog ${wide ? "wide" : ""}`, "aria-label": title }, h("header", { class: "dialog-head" }, h("h2", {}, title), button("", () => el.close(), { icon: "remove", title: "閉じる（Esc）", kind: "quiet" })), h("div", { class: "dialog-body" }, body), footer && h("footer", { class: "dialog-foot" }, footer));
+  const el = h("dialog", { class: `dialog ${wide ? "wide" : ""}`, "aria-label": title }, h("header", { class: "dialog-head" }, h("h2", {}, title), button("", () => el.close(), { icon: "remove", title: t("閉じる（Esc）"), kind: "quiet" })), h("div", { class: "dialog-body" }, body), footer && h("footer", { class: "dialog-foot" }, footer));
   el.addEventListener("close", () => {
     el.remove();
     onclose?.();
@@ -98,7 +100,7 @@ export function openDialog({ title, body, footer, wide, onclose }) {
   return el;
 }
 
-export function ask({ title, text, yes, no = "やめる", danger }) {
+export function ask({ title, text, yes, no = t("やめる"), danger }) {
   return new Promise((resolve) => {
     let answer = false;
     const accept = button(yes, () => ((answer = true), el.close()), { kind: danger ? "danger" : "primary" });

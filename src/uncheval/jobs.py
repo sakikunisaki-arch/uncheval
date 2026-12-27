@@ -25,12 +25,13 @@ from typing import Any
 from . import builder, digest, prompts, sorting
 from .config import AppConfig, data_dir, write_atomic
 from .events import EventHub
-from .hearing import Hearing, HearingError
+from .hearing import SPEECH, Hearing, HearingError, usual_speech
+from .i18n import keep_language, tr, tr_all
 from .llm import LLMClient, LLMError, estimate_tokens
 from .mcp_bridge import ScriptFailure
 from .resolve_api import Clip, ResolveApi
 from .timecode import Format, frames_to_tc, length_label, length_words, tc_to_frames
-from .transcript import Line, build_lines, clock, line_for_model, lines_without_transcript, longest_silences, words_around
+from .transcript import Line, build_lines, clock, line_for_model, lines_without_transcript, longest_silences, short, words_around
 
 log = logging.getLogger(__name__)
 
@@ -55,7 +56,7 @@ class JobStore:
 
     def _path(self, job_id: str) -> Path:
         if not re.fullmatch(r"[a-z0-9-]{6,60}", job_id):
-            raise JobError("作業が見つかりません。")
+            raise JobError(tr("作業が見つかりません。"))
         return self.folder / f"{job_id}.json"
 
     def save(self, job: dict[str, Any]) -> None:
@@ -66,7 +67,7 @@ class JobStore:
         try:
             return json.loads(self._path(job_id).read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
-            raise JobError("作業が見つかりません。") from exc
+            raise JobError(tr("作業が見つかりません。")) from exc
 
     def delete(self, job_id: str) -> None:
         self._path(job_id).unlink(missing_ok=True)
@@ -109,7 +110,7 @@ class Jobs:
     def _interrupted(job: dict[str, Any]) -> None:
         was_building = job["state"] == "building"
         job["state"] = "ready" if job.get("lines") else "error"
-        text = CLOSED_WHILE_BUILDING if was_building else "前回は途中で終了しました。続きから実行できます。"
+        text = tr(CLOSED_WHILE_BUILDING) if was_building else tr("前回は途中で終了しました。続きから実行できます。")
         job["error"] = {"code": "build" if was_building else "interrupted", "message": text}
 
     # -- access ------------------------------------------------------------------------------
@@ -124,7 +125,7 @@ class Jobs:
 
     def get(self, job_id: str) -> dict[str, Any]:
         if job_id not in self._jobs:
-            raise JobError("作業が見つかりません。")
+            raise JobError(tr("作業が見つかりません。"))
         return self._jobs[job_id]
 
     def list(self) -> list[dict[str, Any]]:
@@ -235,6 +236,11 @@ class Jobs:
             n = int(match.group(1))
             return f" {clip.tc(lines[n - 1].start)} " if 1 <= n <= len(lines) else match.group(0)
 
+        def places(match: re.Match[str]) -> str:
+            tcs = [clip.tc(lines[int(n) - 1].start) if n and 1 <= int(n) <= len(lines) else n or "" for n in match.group(1, 3)]
+            return f"{tcs[0]}{match.group(2) or ''}{tcs[1]}"
+
+        text = re.sub(r"\b[Ll]ines?\s+(\d+)(?:(\s*(?:[-–,&]|to|and)\s*)(\d+))?\b", places, text)
         return re.sub(r"(\d+)\s*(?:行目|番目の行|行)(?![数動為])", place, text).strip()
 
     def _target(self, job: dict[str, Any]) -> int:
@@ -245,16 +251,16 @@ class Jobs:
     async def create(self, kind: str, clip_id: str, params: dict[str, Any], *, format_choice: dict[str, Any] | None = None, start_tc: str = "", name: str = "") -> dict[str, Any]:
         """A new job for a clip of the open project. The timeline format defaults to the clip's."""
         if kind not in ("digest", "sort"):
-            raise JobError("作業の種類が正しくありません。")
+            raise JobError(tr("作業の種類が正しくありません。"))
         pulse = await self.api.refresh()
         if not pulse or not pulse.get("project"):
-            raise JobError(self.api.pulse_error or "Resolve でプロジェクトを開いてください。")
+            raise JobError(self.api.pulse_error or tr("Resolve でプロジェクトを開いてください。"))
         project = {"id": pulse["project"]["id"], "name": pulse["project"]["name"]}
         clip = await self.api.clip(project["id"], clip_id)
         if clip.format is None:
-            raise JobError("映像のない素材は、まだ扱えません。")
+            raise JobError(tr("映像のない素材は、まだ扱えません。"))
         if clip.still:
-            raise JobError("静止画は、まだ扱えません。")
+            raise JobError(tr("静止画は、まだ扱えません。"))
         try:
             fmt = Format.from_dict(format_choice) if format_choice else clip.format
         except ValueError as exc:
@@ -273,7 +279,7 @@ class Jobs:
             "project": project,
             "clip": clip.to_dict(),
             "clip_raw": clip.raw,
-            "params": self._params(kind, params, digest.fades(fmt.rate) if kind == "digest" else None),
+            "params": self._params(kind, {"speech": usual_speech(), **params}, digest.fades(fmt.rate) if kind == "digest" else None),
             "format": fmt.to_dict(),
             "start_tc": self._start_tc(start_tc, fmt),
             "name": "",
@@ -301,12 +307,14 @@ class Jobs:
                 try:
                     value = type(defaults[key])(float(value))
                 except (TypeError, ValueError) as exc:
-                    raise JobError(f"数値を入力してください（{key}）。") from exc
+                    raise JobError(tr("数値を入力してください（{0}）。", key)) from exc
                 low, high = limits[key]
                 if not low <= value <= high:
-                    raise JobError(f"{low}〜{high} の範囲で入力してください。")
+                    raise JobError(tr("{0}〜{1} の範囲で入力してください。", low, high))
             elif key == "audio" and value not in ("auto", "keep", "stereo"):
-                raise JobError("音声の扱いが正しくありません。")
+                raise JobError(tr("音声の扱いが正しくありません。"))
+            elif key == "speech" and value not in SPEECH:
+                raise JobError(tr("この言語は選べません。"))
             elif key == "brief":
                 value = str(value)[:2000]
             elif key in ("use_transcript", "use_vision"):
@@ -329,12 +337,12 @@ class Jobs:
         if job["kind"] == "digest":
             seconds = float(job["params"]["seconds"])
             return f"{stem}_digest_{seconds:g}s_{time.strftime('%H%M%S')}"
-        return f"{stem}_整理_{time.strftime('%H%M%S')}"
+        return tr("{0}_整理_{1}", stem, time.strftime('%H%M%S'))
 
     def _editable(self, job_id: str) -> dict[str, Any]:
         job = self.get(job_id)
         if job["state"] in ("working", "queued", "building"):
-            raise JobError("実行中は変更できません。先に停止してください。")
+            raise JobError(tr("実行中は変更できません。先に停止してください。"))
         return job
 
     def configure(self, job_id: str, change: dict[str, Any]) -> dict[str, Any]:
@@ -368,7 +376,7 @@ class Jobs:
     def start(self, job_id: str, *, by_hand: bool = False) -> None:
         """Read the material and ask the model, in the background. By hand: only read it."""
         job = self._editable(job_id)
-        job.update({"state": "queued", "error": None, "warnings": [], "step": {"label": "順番を待っています", "done": 0, "total": 0}})
+        job.update({"state": "queued", "error": None, "warnings": [], "step": {"label": tr("順番を待っています"), "done": 0, "total": 0}})
         self._publish(job)
         self._tasks[job_id] = asyncio.create_task(self._run(job, by_hand), name=f"job-{job_id}")
 
@@ -376,7 +384,7 @@ class Jobs:
         task = self._tasks.get(job_id)
         if task and not task.done():
             if self.get(job_id)["state"] == "building":
-                raise JobError("タイムラインの作成中は停止できません。終わるまで待ってください。")
+                raise JobError(tr("タイムラインの作成中は停止できません。終わるまで待ってください。"))
             task.cancel()
             await asyncio.wait({task}, timeout=5)
 
@@ -391,6 +399,7 @@ class Jobs:
         self._publish(job, save=False)
 
     async def _run(self, job: dict[str, Any], by_hand: bool) -> None:
+        keep_language()
         try:
             async with self._queue:
                 job["state"] = "working"
@@ -403,7 +412,7 @@ class Jobs:
                 job["state"] = "ready"
         except asyncio.CancelledError:
             job["state"] = "ready" if job.get("lines") else "new"
-            job["error"] = {"code": "stopped", "message": "停止しました。"}
+            job["error"] = {"code": "stopped", "message": tr("停止しました。")}
         except LLMError as exc:
             # The material is read, so the work can go on by hand.
             job["state"], job["error"] = "ready" if job.get("lines") else "error", {"code": exc.code, "message": str(exc)}
@@ -411,7 +420,7 @@ class Jobs:
             job["state"], job["error"] = "ready" if job.get("lines") else "error", {"code": "resolve", "message": str(exc)}
         except Exception as exc:
             log.exception("job failed")
-            job["state"], job["error"] = "ready" if job.get("lines") else "error", {"code": "bug", "message": f"予期しないエラーです（{type(exc).__name__}）。ログに記録しました。"}
+            job["state"], job["error"] = "ready" if job.get("lines") else "error", {"code": "bug", "message": tr("予期しないエラーです（{0}）。ログに記録しました。", type(exc).__name__)}
         finally:
             job["step"] = None
             self._publish(job)
@@ -422,7 +431,7 @@ class Jobs:
         known, wanted, before = self._lines(job), job["params"]["use_transcript"], self._heard(job)
         if known and wanted == before:
             return
-        self._step(job, "素材を読んでいます")
+        self._step(job, tr("素材を読んでいます"))
         clip, lines, heard = self._clip(job), known, False
         if wanted:
             clip = await self.api.clip(job["project"]["id"], job["clip"]["id"])
@@ -445,16 +454,16 @@ class Jobs:
             nonlocal told
             if time.monotonic() - told > 0.4:
                 told = time.monotonic()
-                self._step(job, "音声を書き起こしています", int(share * 100), 100 if share else 0, text)
+                self._step(job, tr("音声を書き起こしています"), int(share * 100), 100 if share else 0, text)
 
         try:
-            heard = await self.hearing.listen(clip.path, progress, keep=True)
+            heard = await self.hearing.listen(clip.path, progress, keep=True, speech=job["params"].get("speech", "ja"))
         except HearingError as exc:
-            job["warnings"].append(f"文字起こしを使っていません。{exc}")
+            job["warnings"].append(tr("文字起こしを使っていません。{0}", exc))
             return []
-        job["speech"] = heard.key
+        job["speech"], job["spoken"] = heard.key, heard.speech
         if heard.seconds and abs(heard.seconds - clip.frames / clip.rate.exact) > 1:
-            job["warnings"].append("文字起こしを使っていません。素材の長さが、もとのファイルと違うため、時刻を合わせられません（サブクリップや、fps を変えた素材など）。")
+            job["warnings"].append(tr("文字起こしを使っていません。素材の長さが、もとのファイルと違うため、時刻を合わせられません（サブクリップや、fps を変えた素材など）。"))
             return []
         return heard.segments
 
@@ -491,7 +500,7 @@ class Jobs:
                 shown_at = time.monotonic()
                 self._step(job, label, done, total, f"{'Writing the answer' if writing else 'Thinking'} (~{tokens:,} tokens)")
 
-        return await self.llm.ask_json(prompts.with_own(system, job.get("own_prompt", "")), user, schema, on_delta=on_delta)
+        return await self.llm.ask_json(prompts.with_own(system, job.get("own_prompt", "")), user, tr_all(schema), on_delta=on_delta)
 
     def _context(self, job: dict[str, Any], model: Any) -> int:
         """Tokens there are for the work itself, next to what the user wrote in the settings."""
@@ -518,14 +527,14 @@ class Jobs:
             notes = []
             for i, text in enumerate(told):
                 try:
-                    answer = await self._ask(job, "番組の全体を読んでいます", i, steps, prompts.DIGEST_NOTES, f"{self._header(job, clip, i, len(told))}\n\n{text}", prompts.DIGEST_NOTES_SCHEMA)
-                    note = str(answer.get("note") or "").strip()[:500] if isinstance(answer, dict) else ""
+                    answer = await self._ask(job, tr("番組の全体を読んでいます"), i, steps, prompts.say("DIGEST_NOTES"), f"{self._header(job, clip, i, len(told))}\n\n{text}", prompts.DIGEST_NOTES_SCHEMA)
+                    note = short(str(answer.get("note") or "").strip(), 500) if isinstance(answer, dict) else ""
                 except LLMError as exc:
                     if exc.code != "bad_answer":
                         raise
                     note = ""
                 if note:
-                    notes.append(f"範囲 {i + 1}: {note}")
+                    notes.append(tr("範囲 {0}: {1}", i + 1, note))
                 else:
                     missing += 1
             told = notes
@@ -533,16 +542,16 @@ class Jobs:
         least = max(2, most - 2)
         outline = None
         if told:
-            user = f"{self._header(job, clip, 0, 1)}\nダイジェストの長さ: {job['params']['seconds']:g}秒、カット数: {count} 前後、構成の部分の数: {least}〜{most}\n\n" + "\n".join(told)
+            user = tr("{0}\nダイジェストの長さ: {1:g}秒、カット数: {2} 前後、構成の部分の数: {3}〜{4}\n\n", self._header(job, clip, 0, 1), job['params']['seconds'], count, least, most) + "\n".join(told)
             try:
-                outline = digest.read_outline(await self._ask(job, "要約から構成を考えています", steps - 1, steps, prompts.DIGEST_OUTLINE, user, prompts.outline_schema(least, most)), most)
+                outline = digest.read_outline(await self._ask(job, tr("要約から構成を考えています"), steps - 1, steps, prompts.say("DIGEST_OUTLINE"), user, prompts.outline_schema(least, most)), most)
             except LLMError as exc:
                 if exc.code != "bad_answer":
                     raise
         if not outline:
-            job["warnings"].append("番組全体の要約と構成を、モデルから読み取れませんでした。要約なしで、強い発言からカットを選んでいます。")
+            job["warnings"].append(tr("番組全体の要約と構成を、モデルから読み取れませんでした。要約なしで、強い発言からカットを選んでいます。"))
         elif missing:
-            job["warnings"].append(f"番組の {len(parts)} 範囲のうち {missing} 範囲は、モデルの答えを読めず、要約に入っていません。")
+            job["warnings"].append(tr("番組の {0} 範囲のうち {1} 範囲は、モデルの答えを読めず、要約に入っていません。", len(parts), missing))
         return outline
 
     async def _propose_digest(self, job: dict[str, Any]) -> None:
@@ -568,7 +577,7 @@ class Jobs:
                 for i, chunk in enumerate(chunks):
                     text = "\n".join(line_for_model(line, clip) for line in chunk)
                     try:
-                        answer = await self._ask(job, label, i, len(chunks), prompts.DIGEST_SCAN, f"{self._header(job, clip, i, len(chunks))}\n{order}\n{story}\n{text}", prompts.DIGEST_SCAN_SCHEMA)
+                        answer = await self._ask(job, label, i, len(chunks), prompts.say("DIGEST_SCAN"), f"{self._header(job, clip, i, len(chunks))}\n{order}\n{story}\n{text}", prompts.DIGEST_SCAN_SCHEMA)
                     except LLMError as exc:
                         if exc.code != "bad_answer":
                             raise
@@ -577,14 +586,14 @@ class Jobs:
                     found.extend(digest.read_picks(answer, lines, chunk[0].n, chunk[-1].n, clip, len(found) + 1, parts))
                 return unread
 
-            missing = await scan("構成に合う場所を探しています" if story else "使えそうな場所を探しています", f"最大 {wanted} か所を選ぶ。")
+            missing = await scan(tr("構成に合う場所を探しています") if story else tr("使えそうな場所を探しています"), tr("最大 {0} か所を選ぶ。", wanted))
             lost = sorted(set(range(1, parts + 1)) - {p for c in found for p in c.told})
             if lost and found:  # asked for all of them at once, a model forgets some
                 known = len(found)
-                await scan("足りない場面を探しています", f"構成案の {'、'.join(map(str, lost))} 番を伝えられる場所だけを、最大 {max(3, len(lost))} か所選ぶ。ほかの部分の場所は、もう見つかっている。")
+                await scan(tr("足りない場面を探しています"), tr("構成案の {0} 番を伝えられる場所だけを、最大 {1} か所選ぶ。ほかの部分の場所は、もう見つかっている。", tr("、").join(map(str, lost)), max(3, len(lost))))
                 found[known:] = [c for c in found[known:] if set(c.told) & set(lost)]
             if missing:
-                job["warnings"].append(f"{len(chunks)} 回のうち {missing} 回、モデルの答えを読めませんでした。その範囲からは候補を選んでいません。")
+                job["warnings"].append(tr("{0} 回のうち {1} 回、モデルの答えを読めませんでした。その範囲からは候補を選んでいません。", len(chunks), missing))
 
         sees = bool(params["use_vision"]) and self.llm.sees_pictures(model)
         found = digest.without_overlaps(found)
@@ -595,13 +604,13 @@ class Jobs:
         job["candidates"] = [asdict(c) for c in candidates]
         rated = [c for c in candidates if c.kind == "speech" or c.picture is not None]
         if not rated and (speech or not candidates):
-            raise JobError("ダイジェストの候補が見つかりませんでした。右の一覧から、手で選んでください。")
+            raise JobError(tr("ダイジェストの候補が見つかりませんでした。右の一覧から、手で選んでください。"))
         if not rated:  # neither words nor pictures: something to begin with, and no more than that
-            why = "画の評価を読み取れなかった" if sees else "話の内容も画も見ていない"
-            job["warnings"].append(f"{why}ため、素材の全体から等間隔に取り出した、仮の案です。画を確かめて、差し替えてください。")
+            why = tr("画の評価を読み取れなかった") if sees else tr("話の内容も画も見ていない")
+            job["warnings"].append(tr("{0}ため、素材の全体から等間隔に取り出した、仮の案です。画を確かめて、差し替えてください。", why))
             return self._keep_plan(job, digest.make_plan(digest.evenly(candidates, count), candidates, target, clip, lines, count), outline)
         if not sees and params["use_vision"]:
-            job["warnings"].append("画の良し悪しは評価していません（画像を読めるモデルではないため）。語りのないカットは、画を見て選んでください。")
+            job["warnings"].append(tr("画の良し悪しは評価していません（画像を読めるモデルではないため）。語りのないカットは、画を見て選んでください。"))
 
         order, trouble = [], ""
         best = digest.shortlist(rated, max(12, count * 4))
@@ -610,18 +619,18 @@ class Jobs:
             best.pop()
         best.sort(key=lambda c: c.start)
         table = "\n".join(digest.candidate_for_model(c, clip, heard) for c in best)
-        user = f"{self._header(job, clip, 0, 1)}\n長さの合計: {params['seconds']:g}秒、カット数: {count} 前後\n{story}"
+        user = tr("{0}\n長さの合計: {1:g}秒、カット数: {2} 前後\n{3}", self._header(job, clip, 0, 1), params['seconds'], count, story)
         if not heard:
-            user += f"{prompts.COMPOSE_WITHOUT_WORDS}\n"
+            user += f"{prompts.say('COMPOSE_WITHOUT_WORDS')}\n"
         user += f"\n{table}"
         try:
-            answer = await self._ask(job, "カットを選んで並べています", 0, 1, prompts.DIGEST_COMPOSE, user, prompts.DIGEST_COMPOSE_SCHEMA)
+            answer = await self._ask(job, tr("カットを選んで並べています"), 0, 1, prompts.say("DIGEST_COMPOSE"), user, prompts.DIGEST_COMPOSE_SCHEMA)
             order = digest.read_order(answer, best)
         except LLMError as exc:  # the candidates are found, so there is a plan in any case
-            trouble = "" if exc.code == "bad_answer" else f"（{exc}）"
+            trouble = "" if exc.code == "bad_answer" else tr("（{0}）", exc)
         if not order:
             order = digest.simple_order(rated, count)
-            job["warnings"].append(f"モデルがカットの並びを決められなかったため、強い候補を素材の順に並べました。順番を確認してください。{trouble}")
+            job["warnings"].append(tr("モデルがカットの並びを決められなかったため、強い候補を素材の順に並べました。順番を確認してください。{0}", trouble))
         self._keep_plan(job, digest.make_plan(order, rated, target, clip, lines, count), outline)
 
     def _keep_plan(self, job: dict[str, Any], plan: tuple[list[digest.Cut], list[str]], outline: dict[str, Any] | None) -> None:
@@ -631,8 +640,8 @@ class Jobs:
         job["outline"] = outline
         job["warnings"] += plan[1]
         held = {p for cut in plan[0] for p in cut.parts}
-        if lost := [f"「{part['tells']}」" for n, part in enumerate(outline["parts"], 1) if n not in held] if outline else []:
-            job["warnings"].append(f"構成のうち{'、'.join(lost)}は、合う場面が見つからないか、長さに収まらないため、カットがありません。必要なら、文字起こしから選んで加えてください。")
+        if lost := [tr("「{0}」", part['tells']) for n, part in enumerate(outline["parts"], 1) if n not in held] if outline else []:
+            job["warnings"].append(tr("構成のうち{0}は、合う場面が見つからないか、長さに収まらないため、カットがありません。必要なら、文字起こしから選んで加えてください。", tr("、").join(lost)))
 
     def _header(self, job: dict[str, Any], clip: Clip, part: int, parts: int) -> str:
         return prompts.material_header(clip.name, length_words(clip.frames, clip.rate), part + 1, parts, job["params"]["brief"])
@@ -655,14 +664,14 @@ class Jobs:
             words = {line.n: line for c in sorted((c for c in spoken if c.told), key=lambda c: -c.score)[:12] for line in [lines[(c.line_from + c.line_to) // 2 - 1]]}
             held = {c.n: next((n for n in words if c.line_from <= n <= c.line_to), 0) for c in spoken}
             wanted += [(n, (line.start + line.end) // 2) for n, line in words.items() if n not in middles]
-            seen = await self._look(job, clip, sorted(wanted, key=lambda w: w[1]), "画を見ています", story, lines)
+            seen = await self._look(job, clip, sorted(wanted, key=lambda w: w[1]), tr("画を見ています"), story, lines)
             for c in spoken:
                 for view in seen.get(held[c.n], []):
                     c.what, c.picture, c.shown = view["what"], view["picture"], view.get("parts", []) if view["picture"] else []
         number, out = len(spoken) + 1, []
         for line in quiet:
             if line.n not in seen:
-                out.append(digest.picture_candidate(number + len(out), line, middles[line.n], clip, score=2, reason="画は未評価"))
+                out.append(digest.picture_candidate(number + len(out), line, middles[line.n], clip, score=2, reason=tr("画は未評価")))
             for view in seen.get(line.n, []):
                 if view["picture"] < 1:
                     continue
@@ -682,20 +691,20 @@ class Jobs:
         """
         out: dict[int, list[dict[str, Any]]] = {}
         unread = 0
-        system, schema = (prompts.PICTURES + prompts.PICTURES_FOR_PARTS, prompts.PICTURES_FOR_PARTS_SCHEMA) if story else (prompts.PICTURES, prompts.PICTURES_SCHEMA)
+        system, schema = (prompts.say("PICTURES") + prompts.say("PICTURES_FOR_PARTS"), prompts.PICTURES_FOR_PARTS_SCHEMA) if story else (prompts.say("PICTURES"), prompts.PICTURES_SCHEMA)
         groups = [wanted[i : i + PICTURES_PER_QUESTION] for i in range(0, len(wanted), PICTURES_PER_QUESTION)]
         for g, group in enumerate(groups):
             self._step(job, label, g, len(groups), "Extracting stills")
             try:
                 frames = await self.api.frames(job["project"]["id"], clip, [frame for _, frame in group], 448)
             except ScriptFailure as exc:
-                job["warnings"].append(f"画の確認を {g} / {len(groups)} 回で終えました。{exc}")
+                job["warnings"].append(tr("画の確認を {0} / {1} 回で終えました。{2}", g, len(groups), exc))
                 break
-            words = "" if self._heard(job) else prompts.PICTURES_WITHOUT_WORDS
-            parts: list[dict[str, Any]] = [{"type": "text", "text": f"静止画 {len(group)} 枚です。番号ごとに評価してください。{words}" + (f"\n\n{story}" if story else "")}]
+            words = "" if self._heard(job) else prompts.say("PICTURES_WITHOUT_WORDS")
+            parts: list[dict[str, Any]] = [{"type": "text", "text": tr("静止画 {0} 枚です。番号ごとに評価してください。{1}", len(group), words) + (f"\n\n{story}" if story else "")}]
             for i, (_, frame) in enumerate(group, 1):
                 if frame in frames:
-                    parts.append({"type": "text", "text": f"番号 {i}" + (words_around(lines or [], frame) if story else "")})
+                    parts.append({"type": "text", "text": tr("番号 {0}", i) + (words_around(lines or [], frame) if story else "")})
                     parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{frames[frame]}"}})
             if len(parts) == 1:
                 continue
@@ -703,7 +712,7 @@ class Jobs:
                 answer = await self._ask(job, label, g, len(groups), system, parts, schema)
             except LLMError as exc:
                 if exc.code != "bad_answer":
-                    job["warnings"].append(f"画の確認を {g} / {len(groups)} 回で終えました。{exc}")
+                    job["warnings"].append(tr("画の確認を {0} / {1} 回で終えました。{2}", g, len(groups), exc))
                     break
                 unread += 1
                 continue
@@ -715,7 +724,7 @@ class Jobs:
                 if frame in frames:
                     out.setdefault(key, []).append(view)
         if unread:
-            job["warnings"].append(f"画の確認 {len(groups)} 回のうち {unread} 回、モデルの答えを読めませんでした。その画は評価していません。")
+            job["warnings"].append(tr("画の確認 {0} 回のうち {1} 回、モデルの答えを読めませんでした。その画は評価していません。", len(groups), unread))
         return out
 
     # -- undo ------------------------------------------------------------------------------------
@@ -738,7 +747,7 @@ class Jobs:
         job = self._editable(job_id)
         source, target = ("undo", "redo") if back else ("redo", "undo")
         if not job.get(source):
-            raise JobError("これより前には戻せません。" if back else "やり直せる操作はありません。")
+            raise JobError(tr("これより前には戻せません。") if back else tr("やり直せる操作はありません。"))
         saved = job[source].pop()
         job.setdefault(target, []).append(self._now(job, list(saved["verdicts"]) if "verdicts" in saved else None))
         if "cuts" in saved:
@@ -775,14 +784,14 @@ class Jobs:
         if frame is not None:
             line = next((x for x in lines if x.cell_start <= frame < x.cell_end), None)
             if line is not None:
-                candidate = digest.picture_candidate(0, line, frame, clip, score=3, reason="手で追加")
+                candidate = digest.picture_candidate(0, line, frame, clip, score=3, reason=tr("手で追加"))
         elif 1 <= line_from <= line_to <= len(lines):
-            candidate = digest.speech_candidate(0, lines, line_from, line_to, "話題", 3, "手で追加", clip)
+            candidate = digest.speech_candidate(0, lines, line_from, line_to, "話題", 3, tr("手で追加"), clip)
             if candidate is None:
                 line = lines[line_from - 1]
-                candidate = digest.picture_candidate(0, line, (line.start + line.end) // 2, clip, score=3, reason="手で追加")
+                candidate = digest.picture_candidate(0, line, (line.start + line.end) // 2, clip, score=3, reason=tr("手で追加"))
         if candidate is None:
-            raise JobError("素材の範囲を選んでください。")
+            raise JobError(tr("素材の範囲を選んでください。"))
         cut = digest.new_cut(cuts, candidate, clip)
         cuts.insert(len(cuts) if position is None else max(0, min(position, len(cuts))), cut)
         self._remember(job)
@@ -805,36 +814,36 @@ class Jobs:
                 before = "\n".join(line_for_model(line, clip) for line in lines[max(0, chunk[0].n - 5) : chunk[0].n - 1])
                 text = "\n".join(line_for_model(line, clip) for line in chunk)
                 user = f"{self._header(job, clip, i, len(chunks))}\n"
-                user += f"\n直前の流れ（判定しない）:\n{before}\n" if before else ""
-                user += f"\n判定する行（{chunk[0].n}〜{chunk[-1].n}）:\n{text}"
+                user += tr("\n直前の流れ（判定しない）:\n{0}\n", before) if before else ""
+                user += tr("\n判定する行（{0}〜{1}）:\n{2}", chunk[0].n, chunk[-1].n, text)
                 try:
-                    answer = await self._ask(job, "素材を見分けています", i, len(chunks), prompts.SORT, user, prompts.SORT_SCHEMA)
+                    answer = await self._ask(job, tr("素材を見分けています"), i, len(chunks), prompts.say("SORT"), user, prompts.SORT_SCHEMA)
                     verdicts |= sorting.read_verdicts(answer, chunk[0].n, chunk[-1].n)
                 except LLMError as exc:
                     if exc.code != "bad_answer":
                         raise
                     missing += 1  # these lines stay "check"
         if missing:
-            job["warnings"].append(f"{len(chunks)} 回のうち {missing} 回、モデルの答えを読めませんでした。その範囲は「要確認」にしています。")
+            job["warnings"].append(tr("{0} 回のうち {1} 回、モデルの答えを読めませんでした。その範囲は「要確認」にしています。", len(chunks), missing))
         result = sorting.apply_rules(lines, verdicts, params, clip)
         # From here on, stopping or an error only costs the pictures.
         self._keep_verdicts(job, lines, sorting.spare_unseen(lines, result), old)
 
         if params["use_vision"] and self.llm.sees_pictures(model):
             looks = sorting.places_to_look(lines, sorting.make_blocks(lines, result, params, clip), params, clip, PICTURES_PER_RUN)
-            job["warnings"].append(NOT_LOOKED if spoken else NOTHING_KNOWN)  # stays when the work is stopped here
-            seen = await self._look(job, clip, [(i, frame) for i, look in enumerate(looks) for frame in look.frames], "画を見ています")
-            job["warnings"].remove(NOT_LOOKED if spoken else NOTHING_KNOWN)
+            job["warnings"].append(tr(NOT_LOOKED if spoken else NOTHING_KNOWN))  # stays when the work is stopped here
+            seen = await self._look(job, clip, [(i, frame) for i, look in enumerate(looks) for frame in look.frames], tr("画を見ています"))
+            job["warnings"].remove(tr(NOT_LOOKED if spoken else NOTHING_KNOWN))
             sorting.apply_pictures(lines, result, looks, seen, params)
             final = sorting.spare_unseen(lines, result)
             unseen = sum(v.note in (sorting.UNSEEN, sorting.UNJUDGED) for line in lines if line.kind == "silence" and (v := final[line.n]).picture is None)
             if unseen:
-                job["warnings"].append(f"{'発話のない所のうち ' if spoken else ''}{unseen} 行は、画を確認していません。「要確認」に入れています。")
+                job["warnings"].append(tr("{0}{1} 行は、画を確認していません。「要確認」に入れています。", tr("発話のない所のうち ") if spoken else '', unseen))
             self._keep_verdicts(job, lines, final, old)
         elif not spoken:
-            job["warnings"].append(NOTHING_KNOWN)
+            job["warnings"].append(tr(NOTHING_KNOWN))
         elif params["use_vision"]:
-            job["warnings"].append("画とテロップの強さは評価していません（画像を読めるモデルではないため）。発話のない区間は「要確認」に入れています。")
+            job["warnings"].append(tr("画とテロップの強さは評価していません（画像を読めるモデルではないため）。発話のない区間は「要確認」に入れています。"))
 
     @staticmethod
     def _keep_verdicts(job: dict[str, Any], lines: list[Line], result: dict[int, sorting.Verdict], old: dict[int, sorting.Verdict]) -> None:
@@ -880,10 +889,10 @@ class Jobs:
         clip = self._clip(job)
         timeline = await self.api.timeline_items(job["project"]["id"], timeline_id)
         if timeline["truncated"]:
-            raise JobError("タイムラインが大きすぎて、時間内に読み切れませんでした。")
+            raise JobError(tr("タイムラインが大きすぎて、時間内に読み切れませんでした。"))
         used = builder.used_ranges(timeline, clip)
         if not used:
-            raise JobError("そのタイムラインでは、この素材が使われていません。")
+            raise JobError(tr("そのタイムラインでは、この素材が使われていません。"))
         job["comparison"] = {"timeline": timeline["name"], "at": time.time(), **sorting.compare_with_edit(self._blocks(job), job["params"], clip, used)}
         self._publish(job)
         return self.view(job_id)
@@ -907,7 +916,7 @@ class Jobs:
             mark: dict[str, Any] = {"color": colors[block.stage], "disable": block.stage == "drop"}
             if block.stage in markers:
                 name, more = block.label()
-                mark["marker"] = {"color": markers[block.stage], "name": name[:80], "note": "\n".join([f"素材 {clip.tc(a)} – {clip.tc(b)}", *more])[:300]}
+                mark["marker"] = {"color": markers[block.stage], "name": name[:80], "note": "\n".join([tr("素材 {0} – {1}", clip.tc(a), clip.tc(b)), *more])[:300]}
             marks.append(mark)
         return cuts, builder.Options(job["name"], job["start_tc"], "auto", 0.0, 0.0, marks)
 
@@ -931,18 +940,18 @@ class Jobs:
         if job["kind"] == "digest" and cuts:
             plan = digest.describe(cuts, self._target(job), clip, self._format(job), job["start_tc"])
             if off := plan["difference"]:
-                shown["warnings"].insert(0, f"目標の {job['params']['seconds']:g} 秒より {length_label(abs(off), clip.rate)} {'長く' if off > 0 else '短く'}なっています。合わせるには、戻って「長さを合わせる」を押してください。")
+                shown["warnings"].insert(0, tr("目標の {0:g} 秒より {1} {2}なっています。合わせるには、戻って「長さを合わせる」を押してください。", job['params']['seconds'], length_label(abs(off), clip.rate), tr("長く") if off > 0 else tr("短く")))
         if job["kind"] == "sort" and (stay := sum(b["empty"] for b in self.view(job_id)["blocks"])):
-            shown["warnings"].insert(0, f"外す候補のうち {stay} か所は、前後ののりしろ（{job['params']['handle_seconds']:g} 秒ずつ）だけで埋まるため、外れずに残ります。")
+            shown["warnings"].insert(0, tr("外す候補のうち {0} か所は、前後ののりしろ（{1:g} 秒ずつ）だけで埋まるため、外れずに残ります。", stay, job['params']['handle_seconds']))
         return {**shown, "project": job["project"]["name"], "ticket": self._ticket(job, scope), "scope": scope}
 
     async def build(self, job_id: str, ticket: str, scope: str = "review") -> dict[str, Any]:
         job = self._editable(job_id)
         if ticket != self._ticket(job, scope):
-            raise JobError("確認した後に内容が変わりました。もう一度、内容を確認してから作成してください。")
+            raise JobError(tr("確認した後に内容が変わりました。もう一度、内容を確認してから作成してください。"))
         if self.busy:
-            raise JobError("ほかの作業を実行中です。終わってから作成してください。")
-        job.update({"state": "building", "error": None, "step": {"label": "作成を始めています", "done": 0, "total": 0}})
+            raise JobError(tr("ほかの作業を実行中です。終わってから作成してください。"))
+        job.update({"state": "building", "error": None, "step": {"label": tr("作成を始めています"), "done": 0, "total": 0}})
         self._publish(job)
         task = asyncio.create_task(self._build(job, scope), name=f"build-{job_id}")
         self._tasks[job_id] = task
@@ -950,6 +959,7 @@ class Jobs:
         return self.view(job_id)
 
     async def _build(self, job: dict[str, Any], scope: str) -> None:
+        keep_language()
         cuts, options = self._build_input(job, scope)
         opened: dict[str, Any] = {}
         known = list(job["leftovers"])
@@ -967,7 +977,7 @@ class Jobs:
             job["leftovers"] = known
             job["name"] = self._default_name(job)
         except asyncio.CancelledError:  # only when the app is closed
-            job["error"] = {"code": "build", "message": CLOSED_WHILE_BUILDING}
+            job["error"] = {"code": "build", "message": tr(CLOSED_WHILE_BUILDING)}
             raise
         except (builder.BuildError, ScriptFailure) as exc:
             job["error"] = {"code": "build", "message": str(exc)}
@@ -976,7 +986,7 @@ class Jobs:
                 created(left)
         except Exception as exc:
             log.exception("build failed")
-            job["error"] = {"code": "build", "message": f"予期しないエラーです（{type(exc).__name__}）。Resolve に作りかけが残っていないか確認してください。"}
+            job["error"] = {"code": "build", "message": tr("予期しないエラーです（{0}）。Resolve に作りかけが残っていないか確認してください。", type(exc).__name__)}
         finally:
             job["state"], job["step"] = "ready", None
             self._publish(job)
@@ -988,10 +998,10 @@ class Jobs:
         job = self._editable(job_id)
         record = next((r for r in [*job["leftovers"], job["build"]] if r and r["timeline"]["id"] == timeline_id), None)
         if not record:
-            raise JobError("この作業で作成したタイムラインではありません。")
+            raise JobError(tr("この作業で作成したタイムラインではありません。"))
         answer = await builder.discard(self.api, job["project"]["id"], record["timeline"], record.get("previous_timeline"))
         if not answer["deleted"]:
-            raise JobError("Resolve がタイムラインを削除できませんでした。")
+            raise JobError(tr("Resolve がタイムラインを削除できませんでした。"))
         if record is job["build"]:
             job["build"] = None
         else:
@@ -1024,15 +1034,15 @@ class Jobs:
         out = io.StringIO()
         writer = csv.writer(out, lineterminator="\r\n")
         if job["kind"] == "digest":
-            writer.writerow(["順番", "役割", "素材", "素材IN", "素材OUT", "長さ", "タイムラインIN", "理由", "発話", "注意"])
+            writer.writerow([tr("順番"), tr("役割"), tr("素材"), tr("素材IN"), tr("素材OUT"), tr("長さ"), tr("タイムラインIN"), tr("理由"), tr("発話"), tr("注意")])
             for n, cut in enumerate(view["plan"]["cuts"], 1):
-                writer.writerow([n, cut["role"], job["clip"]["name"], cut["source_in"], cut["source_out"], length(cut["end"] - cut["start"]), cut["record_in"], cut["reason"], cut["text"], " ".join(cut["notes"])])
+                writer.writerow([n, tr(cut["role"]), job["clip"]["name"], cut["source_in"], cut["source_out"], length(cut["end"] - cut["start"]), cut["record_in"], cut["reason"], cut["text"], " ".join(cut["notes"])])
         else:
-            writer.writerow(["段階", "決めた人", "モデルの判定", "素材", "素材IN", "素材OUT", "長さ", "理由", "確信度", "根拠", "注意", "画の強さ", "文字の強さ", "発話", "残る方のテイク"])
+            writer.writerow([tr("段階"), tr("決めた人"), tr("モデルの判定"), tr("素材"), tr("素材IN"), tr("素材OUT"), tr("長さ"), tr("理由"), tr("確信度"), tr("根拠"), tr("注意"), tr("画の強さ"), tr("文字の強さ"), tr("発話"), tr("残る方のテイク")])
             for b in view["blocks"]:
                 writer.writerow(
-                    [sorting.STAGE_LABELS[b["stage"]], "人" if b["human"] else "AI", sorting.STAGE_LABELS[b["suggested"]] if b["judged"] else "", job["clip"]["name"], b["source_in"], b["source_out"], length(b["cut_out"] - b["cut_in"]), b["reason"], b["confidence"] or "",
-                     b["why"], b["note"] or ("のりしろで埋まり、外れない" if b["empty"] else ""), "" if b["picture"] is None else b["picture"], "" if b["text_strength"] is None else b["text_strength"], b["text"], b["twin"]]
+                    [tr(sorting.STAGE_LABELS[b["stage"]]), tr("人") if b["human"] else "AI", tr(sorting.STAGE_LABELS[b["suggested"]]) if b["judged"] else "", job["clip"]["name"], b["source_in"], b["source_out"], length(b["cut_out"] - b["cut_in"]), tr(b["reason"]), b["confidence"] or "",
+                     b["why"], b["note"] or (tr("のりしろで埋まり、外れない") if b["empty"] else ""), "" if b["picture"] is None else b["picture"], "" if b["text_strength"] is None else b["text_strength"], b["text"], b["twin"]]
                 )  # fmt: skip
         return "\ufeff" + out.getvalue()  # Excel needs the mark to read Japanese
 
@@ -1047,7 +1057,7 @@ def _read_pictures(answer: Any, count: int) -> dict[int, dict[str, Any]]:
     found: list[tuple[int, dict[str, Any]]] = []
     for row in rows if isinstance(rows, list) else []:
         try:
-            view = {"picture": max(0, min(3, int(row["picture"]))), "text": max(0, min(3, int(row["text"]))), "what": str(row.get("what") or "")[:40]}
+            view = {"picture": max(0, min(3, int(row["picture"]))), "text": max(0, min(3, int(row["text"]))), "what": short(str(row.get("what") or ""), 40)}
             if isinstance(row.get("parts"), list):
                 view["parts"] = [p for p in dict.fromkeys(row["parts"]) if isinstance(p, int) and p > 0][:2]  # one that shows everything shows nothing
             found.append((int(row["n"]), view))

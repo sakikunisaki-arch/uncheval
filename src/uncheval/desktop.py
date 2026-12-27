@@ -27,6 +27,7 @@ import uvicorn
 
 from .app import create_app
 from .config import data_dir, write_atomic
+from .i18n import tr
 from .security import new_token
 from .shortcut import APP_ID
 
@@ -90,7 +91,7 @@ class Backend:
             if self.server.started:
                 return True
             time.sleep(0.02)
-        self.failure = self.failure or "内部の処理が時間内に始まりませんでした。"
+        self.failure = self.failure or tr("内部の処理が時間内に始まりませんでした。")
         return False
 
     def stop(self) -> None:
@@ -104,11 +105,11 @@ class Backend:
         if studio is None:
             return ""
         if studio.jobs.building or studio.api.writing.locked():
-            return "Resolve に書き込んでいる途中です。いま閉じると、作りかけのタイムラインが残ることがあります。"
+            return tr("Resolve に書き込んでいる途中です。いま閉じると、作りかけのタイムラインが残ることがあります。")
         if studio.jobs.busy:
-            return "作業を実行中です。いま閉じると中断します（読み取った内容は残ります）。"
+            return tr("作業を実行中です。いま閉じると中断します（読み取った内容は残ります）。")
         if studio.agent.running:
-            return "チャットの指示を実行中です。いま閉じると中断し、会話は残りません。"
+            return tr("チャットの指示を実行中です。いま閉じると中断し、会話は残りません。")
         return ""
 
 
@@ -286,7 +287,7 @@ def _save_dialog(webview: Any, window: Any) -> Any:
         try:
             await asyncio.to_thread(Path(path).write_bytes, content)
         except OSError as exc:
-            raise ValueError(f"保存できませんでした: {exc.strerror or exc}") from exc
+            raise ValueError(tr("保存できませんでした: {0}", exc.strerror or exc)) from exc
         return str(path)
 
     return save
@@ -300,18 +301,18 @@ def run_window() -> int:
     if sys.platform == "win32":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
         if not _has_webview2():
-            _message(f"画面の表示に必要な Microsoft Edge WebView2 ランタイムが見つかりません。\n\n次のページから入手してインストールし、もう一度起動してください。\n{WEBVIEW2_PAGE}")
+            _message(tr("画面の表示に必要な Microsoft Edge WebView2 ランタイムが見つかりません。\n\n次のページから入手してインストールし、もう一度起動してください。\n{0}", WEBVIEW2_PAGE))
             return 1
     try:
         import webview
     except Exception:
         log.exception("pywebview is missing")
-        _message(f"画面を表示する部品（pywebview）を読み込めませんでした。\nプロジェクトのフォルダーで「uv sync」を実行してください。\n\n記録: {log_file}")
+        _message(tr("画面を表示する部品（pywebview）を読み込めませんでした。\nプロジェクトのフォルダーで「uv sync」を実行してください。\n\n記録: {0}", log_file))
         return 1
 
     backend = Backend()
     if not backend.start():
-        _message(f"起動できませんでした。\n{backend.failure}\n\n記録: {log_file}")
+        _message(tr("起動できませんでした。\n{0}\n\n記録: {1}", backend.failure, log_file))
         return 1
 
     window = webview.create_window(TITLE, backend.url, min_size=(1100, 680), background_color=BACKGROUND, text_select=True, **_geometry(webview))
@@ -321,7 +322,7 @@ def run_window() -> int:
         doing = backend.activity()
         if doing:
             owner = window.native.Handle.ToInt32() if sys.platform == "win32" else 0
-            if not _message(f"{doing}\n\n閉じますか？", question=True, owner=owner):
+            if not _message(tr("{0}\n\n閉じますか？", doing), question=True, owner=owner):
                 return False
         _remember(window)
         return True
@@ -336,7 +337,7 @@ def run_window() -> int:
     window.events.shown += shown
     icon = Path(__file__).parent / "static" / "icon.ico"
     try:
-        webview.start(gui="edgechromium" if sys.platform == "win32" else None, icon=str(icon), localization={"windows.fileFilter.allFiles": "すべてのファイル", "global.cancel": "キャンセル"})
+        webview.start(gui="edgechromium" if sys.platform == "win32" else None, icon=str(icon), localization={"windows.fileFilter.allFiles": tr("すべてのファイル"), "global.cancel": tr("キャンセル")})
     finally:
         backend.stop()
     return 0

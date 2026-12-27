@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 
 from .config import AppConfig
+from .i18n import tr
 
 DEFAULT_CONTEXT = 8192
 MIN_ANSWER_TOKENS = 512
@@ -75,15 +76,16 @@ class Reply:
     def advice(self) -> str:
         """What helps against an answer that was cut off."""
         if self.limit >= MAX_ANSWER_TOKENS:
-            return "思考（reasoning）を短くする設定にするか、別のモデルを試してください。"
-        return "モデルの文脈長を増やして読み込み直すか、思考（reasoning）を短くする設定にしてください。"
+            return tr("思考（reasoning）を短くする設定にするか、別のモデルを試してください。")
+        return tr("モデルの文脈長を増やして読み込み直すか、思考（reasoning）を短くする設定にしてください。")
 
 
 def estimate_tokens(value: Any) -> int:
-    """Cautious token estimate that works for Japanese and for JSON."""
+    """Cautious token estimate that works for Japanese, for other scripts than the Latin one, and for JSON."""
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     wide = sum(1 for c in text if ord(c) > 0x2E7F)
-    return int(wide * 0.95 + (len(text) - wide) * 0.32) + 4
+    other = sum(1 for c in text if 0x370 <= ord(c) <= 0x1FFF)
+    return int(wide * 0.95 + other * 0.6 + (len(text) - wide - other) * 0.32) + 4
 
 
 def _tokens_of(piece: str) -> int:
@@ -128,7 +130,7 @@ class LLMClient:
         if not cfg.llm_is_local and not cfg.allow_external_llm:
             raise LLMError(
                 "external",
-                "この接続先は、このパソコンやローカルネットワークの外にあります。番組の内容が外部へ送られるため、設定で許可するまで使えません。",
+                tr("この接続先は、このパソコンやローカルネットワークの外にあります。番組の内容が外部へ送られるため、設定で許可するまで使えません。"),
             )
         headers = {"Authorization": f"Bearer {cfg.api_key}"} if cfg.api_key else {}
         # Proxy variables of the system must not route local traffic elsewhere.
@@ -150,7 +152,7 @@ class LLMClient:
             try:
                 found = {str(m["id"]): ModelInfo(str(m["id"])) for m in listing.json().get("data") or [] if m.get("id")}
             except (ValueError, KeyError, AttributeError, TypeError) as exc:
-                raise LLMError("server", f"{base} は OpenAI 互換のサーバーではないようです。") from exc
+                raise LLMError("server", tr("{0} は OpenAI 互換のサーバーではないようです。", base)) from exc
             for info in found.values():
                 if re.search(r"embed|rerank|whisper|tts", info.id, re.IGNORECASE):
                     info.kind = "embedding"
@@ -210,10 +212,10 @@ class LLMClient:
             if info is None:
                 if not models or all(m.loaded is None for m in models):
                     return ModelInfo(wanted)  # some servers accept names they do not list
-                raise LLMError("choose", f"選んだモデル「{wanted}」がサーバーにありません。設定で選び直してください。")
+                raise LLMError("choose", tr("選んだモデル「{0}」がサーバーにありません。設定で選び直してください。", wanted))
             if info.loaded is False and info.id not in self.may_load:
-                size = f"（{info.size_bytes / 1e9:.1f} GB）" if info.size_bytes else ""
-                raise LLMError("not_loaded", f"「{wanted}」{size}は、まだ読み込まれていません。")
+                size = tr("（{0:.1f} GB）", info.size_bytes / 1e9) if info.size_bytes else ""
+                raise LLMError("not_loaded", tr("「{0}」{1}は、まだ読み込まれていません。", wanted, size))
             return info
         loaded = [m for m in usable if m.loaded]
         if len(loaded) == 1:
@@ -221,13 +223,13 @@ class LLMClient:
         if len(usable) == 1 and usable[0].loaded is None:
             return usable[0]
         if not usable:
-            raise LLMError("choose", "サーバーに使えるモデルがありません。LM Studio などでモデルを読み込んでください。")
+            raise LLMError("choose", tr("サーバーに使えるモデルがありません。LM Studio などでモデルを読み込んでください。"))
         # Never pick the first of the list: on LM Studio that would start loading it.
         if loaded:
-            raise LLMError("choose", "複数のモデルが読み込まれています。使うモデルを設定で選んでください。")
+            raise LLMError("choose", tr("複数のモデルが読み込まれています。使うモデルを設定で選んでください。"))
         if any(m.loaded is None for m in usable):
-            raise LLMError("choose", "サーバーに複数のモデルがあります。使うモデルを設定で選んでください。")
-        raise LLMError("choose", "読み込まれているモデルがありません。LM Studio などで読み込むか、使うモデルを設定で選んでください。")
+            raise LLMError("choose", tr("サーバーに複数のモデルがあります。使うモデルを設定で選んでください。"))
+        raise LLMError("choose", tr("読み込まれているモデルがありません。LM Studio などで読み込むか、使うモデルを設定で選んでください。"))
 
     def context_of(self, model: ModelInfo) -> int:
         return self._config().llm_context_tokens or model.context or DEFAULT_CONTEXT
@@ -254,8 +256,7 @@ class LLMClient:
         if room < MIN_ANSWER_TOKENS:
             raise LLMError(
                 "context",
-                f"モデルの文脈長（{self.context_of(model):,} トークン）に入りきりません（必要量の目安 {used:,}）。"
-                "文脈長を増やして読み込み直すか、会話を新しくしてください。",
+                tr("モデルの文脈長（{0:,} トークン）に入りきりません（必要量の目安 {1:,}）。文脈長を増やして読み込み直すか、会話を新しくしてください。", self.context_of(model), used),
             )
         payload: dict[str, Any] = {
             "model": model.id,
@@ -351,11 +352,11 @@ class LLMClient:
             if value is not None:
                 return value
             if reply.cut_off:
-                problem = f"答えの途中で出力の上限に達しました。{reply.advice}"
+                problem = tr("答えの途中で出力の上限に達しました。{0}", reply.advice)
             else:
-                problem = "モデルの答えを読み取れませんでした（JSON ではありません）。"
+                problem = tr("モデルの答えを読み取れませんでした（JSON ではありません）。")
             if attempt == 0:
-                messages = [*messages, {"role": "assistant", "content": reply.text[:500] or "（空）"}, {"role": "user", "content": "説明は書かず、指定した形式の JSON だけを、短く返してください。"}]
+                messages = [*messages, {"role": "assistant", "content": reply.text[:500] or tr("（空）")}, {"role": "user", "content": tr("説明は書かず、指定した形式の JSON だけを、短く返してください。")}]
         raise LLMError("bad_answer", problem)
 
 
@@ -549,10 +550,10 @@ def _code(error: Any) -> int | None:
 
 def _connection_error(exc: Exception, base: str) -> LLMError:
     if isinstance(exc, httpx.ReadTimeout):
-        return LLMError("timeout", "モデルの応答が時間内に始まりませんでした。モデルが大きすぎるか、サーバーが止まっている可能性があります。")
+        return LLMError("timeout", tr("モデルの応答が時間内に始まりませんでした。モデルが大きすぎるか、サーバーが止まっている可能性があります。"))
     if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
-        return LLMError("offline", f"LLM サーバー（{base}）につながりません。LM Studio なら「Developer」でサーバーを開始してください。")
-    return LLMError("offline", f"LLM サーバーとの通信が途切れました（{type(exc).__name__}）。")
+        return LLMError("offline", tr("LLM サーバー（{0}）につながりません。LM Studio なら「Developer」でサーバーを開始してください。", base))
+    return LLMError("offline", tr("LLM サーバーとの通信が途切れました（{0}）。", type(exc).__name__))
 
 
 def _status_error(status: int, body: str, base: str) -> LLMError:
@@ -566,11 +567,11 @@ def _status_error(status: int, body: str, base: str) -> LLMError:
     detail = detail[:300]
     lowered = detail.lower()
     if status in (401, 403):
-        return LLMError("auth", "LLM サーバーが API トークンを求めています。設定の「API トークン」に貼り付けてください。")
+        return LLMError("auth", tr("LLM サーバーが API トークンを求めています。設定の「API トークン」に貼り付けてください。"))
     if "context" in lowered and re.search(r"exceed|overflow|length|too (long|large)|greater|n_ctx|size", lowered):
-        return LLMError("context", f"モデルの文脈長を超えました。文脈長を増やして読み込み直すか、会話を新しくしてください。（{detail}）")
+        return LLMError("context", tr("モデルの文脈長を超えました。文脈長を増やして読み込み直すか、会話を新しくしてください。（{0}）", detail))
     if status == 404:
-        return LLMError("not_found", f"{base} に、チャットの機能かモデルが見つかりません。接続先とモデルを確認してください。（{detail}）")
+        return LLMError("not_found", tr("{0} に、チャットの機能かモデルが見つかりません。接続先とモデルを確認してください。（{1}）", base, detail))
     if status in (400, 422):
-        return LLMError("bad_request", f"LLM サーバーが要求を受け付けませんでした: {detail}")
-    return LLMError("server", f"LLM サーバーでエラーが起きました（{status}）: {detail}")
+        return LLMError("bad_request", tr("LLM サーバーが要求を受け付けませんでした: {0}", detail))
+    return LLMError("server", tr("LLM サーバーでエラーが起きました（{0}）: {1}", status, detail))

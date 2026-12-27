@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
 
+from .i18n import tr
+
 _NTSC = Fraction(1000, 1001)
 _TC = re.compile(r"^\s*(-?)(\d{1,3}):(\d{1,2}):(\d{1,2})([:;.,])(\d{1,3})\s*$")
 
@@ -72,10 +74,10 @@ class Rate:
         """Accept 29.97, "29.97 DF", "23.98", 25, "59.940" ... Raises ValueError otherwise."""
         match = re.search(r"\d+(?:[.,]\d+)?", str(value if value is not None else ""))
         if not match:
-            raise ValueError(f"フレームレートを読み取れません: {value!r}")
+            raise ValueError(tr("フレームレートを読み取れません: {0!r}", value))
         number = float(match.group(0).replace(",", "."))
         if not 1 <= number <= 1000:
-            raise ValueError(f"フレームレートが範囲外です: {value!r}")
+            raise ValueError(tr("フレームレートが範囲外です: {0!r}", value))
         nearest = round(number)
         if abs(number - nearest) < 0.006:
             return cls(nearest)
@@ -118,11 +120,11 @@ def tc_to_frames(tc: str, rate: Rate, drop: bool | None = None) -> int:
     """Timecode to frame number. `drop=None` decides from the separator (';' means drop-frame)."""
     match = _TC.match(str(tc or ""))
     if not match:
-        raise ValueError(f"タイムコードを読み取れません: {tc!r}")
+        raise ValueError(tr("タイムコードを読み取れません: {0!r}", tc))
     sign, hh, mm, ss, sep, ff = match.groups()
     hours, minutes, seconds, frames = int(hh), int(mm), int(ss), int(ff)
     if minutes > 59 or seconds > 59 or frames >= rate.nominal:
-        raise ValueError(f"このフレームレート（{rate.label}）には無いタイムコードです: {tc}")
+        raise ValueError(tr("このフレームレート（{0}）には無いタイムコードです: {1}", rate.label, tc))
     drop = (sep in ";,") if drop is None else drop
     total = (hours * 3600 + minutes * 60 + seconds) * rate.nominal + frames
     if drop and rate.supports_drop:
@@ -176,7 +178,7 @@ def length_label(frames: int, rate: Rate) -> str:
 def length_words(frames: int, rate: Rate) -> str:
     """Length in words, for a language model."""
     minutes, seconds = divmod(round(frames / float(rate.exact)), 60)
-    return f"{minutes}分{seconds}秒" if minutes else f"{seconds}秒"
+    return tr("{0}分{1}秒", minutes, seconds) if minutes else tr("{0}秒", seconds)
 
 
 @dataclass(frozen=True)
@@ -221,13 +223,13 @@ class Format:
         """Validate a format that came from the screen or from a saved job."""
         rate = Rate.parse(data.get("fps"))
         if not rate.is_standard:
-            raise ValueError(f"タイムラインに使えないフレームレートです: {rate.label}")
+            raise ValueError(tr("タイムラインに使えないフレームレートです: {0}", rate.label))
         width, height = int(data.get("width") or 0), int(data.get("height") or 0)
         if not (16 <= width <= 16384 and 16 <= height <= 16384) or width % 2 or height % 2:
-            raise ValueError(f"解像度が正しくありません: {width}×{height}")
+            raise ValueError(tr("解像度が正しくありません: {0}×{1}", width, height))
         interlaced = bool(data.get("interlaced"))
         if interlaced and rate.nominal > 30:
-            raise ValueError("インターレースは 30fps 以下のフレームレートで指定してください（59.94i は 29.97 を選びます）")
+            raise ValueError(tr("インターレースは 30fps 以下のフレームレートで指定してください（59.94i は 29.97 を選びます）"))
         return cls(
             rate=rate,
             width=width,

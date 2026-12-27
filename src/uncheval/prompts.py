@@ -10,6 +10,9 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from . import prompts_english
+from .i18n import language, tr
+
 CHAT_RULES = """あなたは DaVinci Resolve で作業する編集者の助手です。日本語で、短く具体的に答えます。
 
 守ること:
@@ -23,13 +26,18 @@ CHAT_RULES = """あなたは DaVinci Resolve で作業する編集者の助手�
 8. 保存について書くときは、「ライブ保存が有効だと自動保存されます」と書く。保存していない、とは言い切らない。"""
 
 
+def say(name: str) -> str:
+    """One of the instructions of this file, by its name, in the language of the app."""
+    return getattr(prompts_english, name) if language() == "en" else globals()[name]
+
+
 def chat_system(extra: str, limits: dict[str, list[str]] | None = None) -> str:
     """The rules, what cannot be done at the moment (the reason, and the operations), and the user's own additions."""
-    parts = [CHAT_RULES]
-    if rows := "\n".join(f"- {'、'.join(labels)}（理由: {reason}）" for reason, labels in (limits or {}).items() if labels):
-        parts.append(f"いま使えない操作（頼まれたら、使えないことと理由を伝える）:\n{rows}")
+    parts = [say("CHAT_RULES")]
+    if rows := "\n".join(tr("- {0}（理由: {1}）", tr("、").join(labels), reason) for reason, labels in (limits or {}).items() if labels):
+        parts.append(tr("いま使えない操作（頼まれたら、使えないことと理由を伝える）:\n{0}", rows))
     if extra.strip():
-        parts.append(f"ユーザーの追加指示（上の「守ること」と食い違う場合は、上を優先する）:\n{extra.strip()}")
+        parts.append(tr("ユーザーの追加指示（上の「守ること」と食い違う場合は、上を優先する）:\n{0}", extra.strip()))
     return "\n\n".join(parts)
 
 
@@ -40,10 +48,8 @@ def with_own(system: str, own: str) -> str:
     """
     if not own.strip():
         return system
-    return f"""{system}
-
-編集者がいつも守ってほしいこと（選び方や書き方が上と食い違う場合は、こちらを優先する。「編集者からの指示」と食い違う場合は、その指示を優先する。答えの JSON の形は変えない）:
-{own.strip()}"""
+    order = tr("編集者がいつも守ってほしいこと（選び方や書き方が上と食い違う場合は、こちらを優先する。「編集者からの指示」と食い違う場合は、その指示を優先する。答えの JSON の形は変えない）:")
+    return f"{system}\n\n{order}\n{own.strip()}"
 
 
 # -- digest ----------------------------------------------------------------------------------
@@ -283,16 +289,20 @@ SORT_SCHEMA: dict[str, Any] = {
 }
 
 
-#: What the model is told anyway, to be read in the settings.
-BUILT_IN: dict[str, list[tuple[str, str]]] = {
-    "digest": [("要約と構成を考える", DIGEST_OUTLINE), ("長い番組を、範囲ごとに読む", DIGEST_NOTES), ("使う場所を探す", DIGEST_SCAN), ("画を見る", PICTURES + PICTURES_FOR_PARTS), ("カットを選んで並べる", DIGEST_COMPOSE)],
-    "sort": [("素材を見分ける", SORT), ("画を見る", PICTURES)],
-    "chat": [("守ること", CHAT_RULES)],
-}
+def built_in() -> dict[str, list[tuple[str, str]]]:
+    """What the model is told anyway, to be read in the settings."""
+    return {
+        "digest": [
+            (tr("要約と構成を考える"), say("DIGEST_OUTLINE")), (tr("長い番組を、範囲ごとに読む"), say("DIGEST_NOTES")), (tr("使う場所を探す"), say("DIGEST_SCAN")),
+            (tr("画を見る"), say("PICTURES") + say("PICTURES_FOR_PARTS")), (tr("カットを選んで並べる"), say("DIGEST_COMPOSE")),
+        ],
+        "sort": [(tr("素材を見分ける"), say("SORT")), (tr("画を見る"), say("PICTURES"))],
+        "chat": [(tr("守ること"), say("CHAT_RULES"))],
+    }  # fmt: skip
 
 
 def material_header(name: str, length: str, part: int, parts: int, brief: str) -> str:
-    lines = [f"素材: {name}（全体 {length}）", f"範囲: {part} / {parts}"]
+    lines = [tr("素材: {0}（全体 {1}）", name, length), tr("範囲: {0} / {1}", part, parts)]
     if brief.strip():
-        lines.append(f"編集者からの指示: {brief.strip()}")
+        lines.append(tr("編集者からの指示: {0}", brief.strip()))
     return "\n".join(lines)

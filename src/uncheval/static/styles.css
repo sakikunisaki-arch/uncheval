@@ -27,8 +27,11 @@
   --red: #b5483c;
   --red-text: #f59a8e;
   --ui: "BIZ UDPGothic", "Hiragino Sans", "Noto Sans CJK JP", sans-serif;
-  --digits: "Timecode", "SF Mono", "Menlo", monospace;
+  --digits: "Timecode", "SF Mono", "Menlo", "Consolas", monospace;
 }
+
+/* Computers without Japanese lack its typefaces, so English does not count on them. */
+:root:lang(en) { --ui: "Segoe UI", system-ui, "BIZ UDPGothic", "Hiragino Sans", "Noto Sans CJK JP", sans-serif; }
 
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
@@ -274,6 +277,7 @@ body:has(.composer) > .toasts { bottom: 112px; }
 .cut-main { min-width: 0; display: grid; align-content: start; }
 .cut-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; min-height: 25px; }
 .cut-line .role { width: 76px; min-height: 25px; padding: 1px 4px; background: none; border-color: transparent; font-weight: 700; }
+:lang(en) .cut-line .role { width: 92px; }
 .cut:hover .role, .cut.on .role { border-color: var(--edge); }
 .locked .icon { width: 14px; height: 14px; color: var(--soft); }
 .cut-text { font-size: 14px; line-height: 1.55; }

@@ -9,7 +9,8 @@ from typing import Any
 
 from . import builder, digest
 from .changes import unfit
-from .hearing import Hearing, HearingError
+from .hearing import Hearing, HearingError, usual_speech
+from .i18n import tr
 from .llm import estimate_tokens
 from .mcp_bridge import ScriptFailure, ToolInfo, ToolResult
 from .resolve_api import Clip, ResolveApi
@@ -101,7 +102,7 @@ class StudioTools:
         except ScriptFailure as exc:
             return ToolResult(False, error=str(exc), uncertain=exc.uncertain)
         except builder.BuildError as exc:
-            left = f" 作りかけのタイムライン「{exc.timeline['name']}」が残っています。" if exc.timeline else ""
+            left = tr(" 作りかけのタイムライン「{0}」が残っています。", exc.timeline['name']) if exc.timeline else ""
             return ToolResult(False, error=f"{exc}{left}", uncertain=exc.uncertain)
         except ValueError as exc:
             return ToolResult(False, error=str(exc))
@@ -117,8 +118,8 @@ class StudioTools:
             return {"errors": [str(exc)], "rows": [], "warnings": [], "keeps": []}
         shown = builder.preview(cuts, clip, fmt, options, names)
         rows = [{"label": c["label"], "value": c["value"]} for c in shown["changes"]]
-        listing = [f"{n}. {clip.tc(c.start)} – {clip.tc(c.end)}（{length_label(c.length, clip.rate)}）{c.text[:40]}" for n, c in enumerate(cuts, 1)]
-        rows.append({"label": "カット", "value": "\n".join(listing)})
+        listing = [tr("{0}. {1} – {2}（{3}）{4}", n, clip.tc(c.start), clip.tc(c.end), length_label(c.length, clip.rate), c.text[:40]) for n, c in enumerate(cuts, 1)]
+        rows.append({"label": tr("カット"), "value": "\n".join(listing)})
         return {"errors": shown["errors"], "rows": rows, "warnings": shown["warnings"], "keeps": shown["keeps"]}
 
     # -- tools ---------------------------------------------------------------------------------
@@ -141,7 +142,7 @@ class StudioTools:
                     for c in clips["clips"]
                 ],
                 "clip_count": clips["total"],
-                "note": f"素材は全 {clips['total']} 本のうち {len(clips['clips'])} 本です。search で名前を絞ると、残りも読めます。" if clips["total"] > len(clips["clips"]) else "",
+                "note": tr("素材は全 {0} 本のうち {1} 本です。search で名前を絞ると、残りも読めます。", clips['total'], len(clips['clips'])) if clips["total"] > len(clips["clips"]) else "",
             },
         )
 
@@ -151,7 +152,9 @@ class StudioTools:
         key = (project_id, clip_id)
         if key not in self._lines:
             clip = await self.api.clip(project_id, clip_id)
-            heard = await self.hearing.listen(clip.path) if listen and clip.has_sound else self.hearing.known(clip.path)
+            heard = self.hearing.known_in_any(clip.path)
+            if not heard and listen and clip.has_sound:
+                heard = await self.hearing.listen(clip.path, speech=usual_speech())
             if not heard or not heard.segments or (heard.seconds and abs(heard.seconds - clip.frames / clip.rate.exact) > 1):
                 return project_id, clip, lines_without_transcript(clip)  # not kept: a transcript may be made during the conversation
             lines = build_lines(clip, heard.segments)
@@ -162,14 +165,14 @@ class StudioTools:
         return project_id, clip, lines
 
     async def _read_transcript(self, args: dict[str, Any], room: int) -> ToolResult:
-        why = "聞き取れる発話がない"
+        why = tr("聞き取れる発話がない")
         try:
             project_id, clip, lines = await self._material(args["clip_id"], listen=True)
         except HearingError as exc:
             why = str(exc)
             project_id, clip, lines = await self._material(args["clip_id"])
         if (project_id, args["clip_id"]) not in self._lines:
-            return ToolResult(False, error=f"この素材には文字起こしがありません（{why.removesuffix('。')}）。studio_look に行番号（1〜{len(lines)}。素材を同じ長さに区切ったもの）を渡すと、画を見て選べます。")
+            return ToolResult(False, error=tr("この素材には文字起こしがありません（{0}）。studio_look に行番号（1〜{1}。素材を同じ長さに区切ったもの）を渡すと、画を見て選べます。", why.removesuffix(tr("。##end")), len(lines)))
         search = str(args.get("search") or "").strip()
         first, count = int(args.get("from_line") or 1), int(args.get("count") or len(lines))
         rows = [line for line in lines[first - 1 :] if search in line.text]
@@ -177,40 +180,40 @@ class StudioTools:
         texts = texts[: _fitting(texts, room)]
         note = ""
         if len(texts) < len(rows):
-            note = f"続きは from_line={rows[len(texts)].n} で読めます。"
+            note = tr("続きは from_line={0} で読めます。", rows[len(texts)].n)
             if not search and count >= len(rows) > 3 * len(texts):  # more than a conversation can hold
-                note += " 長い素材のため、読み進めると前の部分を忘れます。全体から選ぶ作業なら、「ダイジェスト」か「素材整理」のタブを使うよう、ユーザーに勧めてください。"
+                note += tr(" 長い素材のため、読み進めると前の部分を忘れます。全体から選ぶ作業なら、「ダイジェスト」か「素材整理」のタブを使うよう、ユーザーに勧めてください。")
         elif not rows:
-            note = f"{f'{first} 行目から後ろに、' if first > 1 else ''}{f'「{search}」を含む' if search else ''}行はありません（全 {len(lines)} 行）。"
+            note = tr("{0}{1}行はありません（全 {2} 行）。", tr("{0} 行目から後ろに、", first) if first > 1 else '', tr("「{0}」を含む", search) if search else '', len(lines))
         return ToolResult(True, {"clip": clip.name, "lines": "\n".join(texts), "total_lines": len(lines), "note": note})
 
     async def _look(self, args: dict[str, Any], _: int) -> ToolResult:
         project_id, clip, lines = await self._material(args["clip_id"])
         wanted = [lines[n - 1] for n in args["lines"][:6] if 1 <= n <= len(lines)]
         if not wanted:
-            raise ValueError(f"行番号は 1〜{len(lines)} で指定してください。")
+            raise ValueError(tr("行番号は 1〜{0} で指定してください。", len(lines)))
         middles = {line.n: (line.start + line.end) // 2 for line in wanted}
         frames = await self.api.frames(project_id, clip, list(middles.values()), 448)
-        images = [{"mime": "image/jpeg", "data": frames[f], "label": f"{n} 行目 {clip.tc(f)}"} for n, f in middles.items() if f in frames]
+        images = [{"mime": "image/jpeg", "data": frames[f], "label": tr("{0} 行目 {1}", n, clip.tc(f))} for n, f in middles.items() if f in frames]
         return ToolResult(True, {"pictures": [i["label"] for i in images]}, images=images)
 
     async def _build_input(self, args: dict[str, Any]) -> tuple[str, Clip, list[digest.Cut], Format, builder.Options]:
         project_id, clip, lines = await self._material(args["clip_id"])
         if clip.format is None:
-            raise ValueError("映像のない素材です。")
+            raise ValueError(tr("映像のない素材です。"))
         cuts: list[digest.Cut] = []
         for n, row in enumerate(args["cuts"], 1):
             if row.get("start_tc") or row.get("end_tc"):
                 start = self._offset(clip, str(row.get("start_tc") or ""))
                 end = self._offset(clip, str(row.get("end_tc") or ""))
                 if not 0 <= start < end <= clip.frames:
-                    raise ValueError(f"{n} 番目のカットが素材の範囲（{clip.tc(0)}〜{clip.tc(clip.frames)}）を外れています。")
+                    raise ValueError(tr("{0} 番目のカットが素材の範囲（{1}〜{2}）を外れています。", n, clip.tc(0), clip.tc(clip.frames)))
                 cuts.append(digest.Cut(f"c{n}", "picture", "", "", "", 0, 0, start, end, start, end, start, end, locked=True))
                 continue
             first = int(row.get("from_line") or 0)
             last = int(row.get("to_line") or first)
             if not 1 <= first <= last <= len(lines):
-                raise ValueError(f"{n} 番目のカットの行番号が正しくありません（1〜{len(lines)}）。")
+                raise ValueError(tr("{0} 番目のカットの行番号が正しくありません（1〜{1}）。", n, len(lines)))
             candidate = digest.speech_candidate(n, lines, first, last, "", 3, "", clip)
             if candidate is None:
                 line = lines[first - 1]
@@ -223,7 +226,7 @@ class StudioTools:
             missing = digest.fit(cuts, digest.target_frames(float(args["length_seconds"]), fmt, clip), clip)
             if missing:
                 have = sum(c.length for c in cuts)
-                raise ValueError(f"選んだカットでは {args['length_seconds']:g} 秒に合いません（調整しても {length_label(have, clip.rate)}）。カットを{'足して' if missing > 0 else '減らして'}ください。")
+                raise ValueError(tr("選んだカットでは {0:g} 秒に合いません（調整しても {1}）。カットを{2}ください。", args['length_seconds'], length_label(have, clip.rate), tr("足して") if missing > 0 else tr("減らして")))
         start_tc = "01:00:00;00" if fmt.drop else "01:00:00:00"
         options = builder.Options(re.sub(r'[\\/:*?"<>|]', "_", str(args["name"])).strip()[:120], start_tc, "auto", digest.fades(fmt.rate)["crossfade_frames"])
         return project_id, clip, cuts, fmt, options
@@ -239,7 +242,7 @@ class StudioTools:
         if shown["errors"]:
             raise ValueError(" ".join(shown["errors"]))
         report = await builder.build(self.api, project_id, clip, cuts, fmt, options, lambda _: None)
-        bad = [f"{c['label']}: 予定 {c['expected']} / 実際 {c['actual']}" for c in report["checks"] if not c["ok"]] + [f"{c['n']} 番目: {c['problem']}" for c in report["cuts"] if not c["ok"]]
+        bad = [tr("{0}: 予定 {1} / 実際 {2}", c['label'], c['expected'], c['actual']) for c in report["checks"] if not c["ok"]] + [tr("{0} 番目: {1}", c['n'], c['problem']) for c in report["cuts"] if not c["ok"]]
         data = {
             "timeline": report["timeline"]["name"],
             "format": report["timeline"]["format"],
@@ -257,7 +260,7 @@ class StudioTools:
             rows = (await self.api.timelines(project_id))["timelines"]
             match = next((t for t in rows if t["name"] == args["name"]), None)
             if match is None:
-                raise ValueError(f"「{args['name']}」というタイムラインはありません。あるもの: {'、'.join(t['name'] for t in rows)}")
+                raise ValueError(tr("「{0}」というタイムラインはありません。あるもの: {1}", args['name'], tr("、").join(t['name'] for t in rows)))
             timeline_id = match["id"]
         raw = await self.api.timeline_items(project_id, timeline_id)
         fmt = Format.from_dict(raw["format"]) if raw["format"] else None
@@ -268,7 +271,7 @@ class StudioTools:
 
         given = str(args.get("from_tc") or "").strip()
         if given and not fmt:
-            raise ValueError("このタイムラインの fps を判別できないため、from_tc は使えません。省略して読んでください。")
+            raise ValueError(tr("このタイムラインの fps を判別できないため、from_tc は使えません。省略して読んでください。"))
         since = read_tc(given, fmt.rate, fmt.drop) * unit if given else -1
         subtitles = sum(len(track["rows"]) for name, track in raw["items"].items() if name.startswith("subtitle"))
         listed_tracks = {name: track["rows"] for name, track in raw["items"].items() if not name.startswith("subtitle")}
@@ -289,15 +292,15 @@ class StudioTools:
         if shown < len(rows):
             following = rows[shown][1]["start"]
             goes_on = fmt and following // unit > since // unit  # else the same page would come again
-            notes.append(f"続きは from_tc={place(following)} で読めます。" if goes_on else "ここに重なるクリップが多く、一部だけを返しています。")
+            notes.append(tr("続きは from_tc={0} で読めます。", place(following)) if goes_on else tr("ここに重なるクリップが多く、一部だけを返しています。"))
         elif not rows:
-            notes.append(f"{'この位置より後ろに' if given else ''}クリップはありません。")
+            notes.append(tr("{0}クリップはありません。", tr("この位置より後ろに") if given else ''))
         if subtitles:
-            notes.append(f"ほかに、字幕トラックに字幕が {subtitles} 個あります（timeline_get_overview の include_subtitles で読めます）。")
+            notes.append(tr("ほかに、字幕トラックに字幕が {0} 個あります（timeline_get_overview の include_subtitles で読めます）。", subtitles))
         if locked := [name for name, track in raw["items"].items() if track.get("locked")]:
-            notes.append(f"ロックされているトラック: {'、'.join(locked)}（変更できません）。")
+            notes.append(tr("ロックされているトラック: {0}（変更できません）。", tr("、").join(locked)))
         if raw["truncated"]:
-            notes.append("クリップが多く、Resolve から読み取れたのは途中までです。")
+            notes.append(tr("クリップが多く、Resolve から読み取れたのは途中までです。"))
         return ToolResult(
             True,
             {"name": raw["name"], "timeline_id": raw["id"], "format": fmt.label if fmt else None, "length": raw.get("length"), "tracks": tracks, "note": " ".join(notes)},

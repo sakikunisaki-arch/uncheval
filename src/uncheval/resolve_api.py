@@ -19,6 +19,7 @@ from typing import Any
 from xml.sax.saxutils import escape
 
 from . import resolve_scripts as scripts
+from .i18n import tr
 from .mcp_bridge import MCPConnection, ScriptFailure
 from .timecode import STANDARD_RATES, Format, Rate, frames_to_tc, parse_resolution, tc_to_frames
 
@@ -95,7 +96,7 @@ class Clip:
     @property
     def usual_rates(self) -> str:
         """The rates to suggest for a timeline with this clip."""
-        return "・".join(rate for rate in self.timeline_rates if float(rate) <= 60)
+        return tr("・").join(rate for rate in self.timeline_rates if float(rate) <= 60)
 
     @property
     def _sounds(self) -> list[dict[str, Any]]:
@@ -265,7 +266,7 @@ def empty_timeline_xml(name: str, fmt: Format, start_tc: str) -> str:
 
 def stand_in_name(name: str) -> str:
     """Name of the empty timeline that exists for a moment while the real one is created."""
-    return f"{name}（作成中の仮タイムライン）"
+    return tr("{0}（作成中の仮タイムライン）", name)
 
 
 class ResolveApi:
@@ -289,7 +290,7 @@ class ResolveApi:
         if not server.ready:
             return server.problem
         if "run_script" not in server.tools:
-            return "つながっているサーバーに、Resolve でスクリプトを実行するツール（run_script）がありません。DaVinci Resolve 21.1 以降に付属するサーバーを指定してください。"
+            return tr("つながっているサーバーに、Resolve でスクリプトを実行するツール（run_script）がありません。DaVinci Resolve 21.1 以降に付属するサーバーを指定してください。")
         return server.unfit.get("run_script", "")
 
     @property
@@ -306,7 +307,7 @@ class ResolveApi:
         if not answer.ok:
             raise ScriptFailure(_readable(answer.error) if answer.data is not None else answer.error, uncertain=writes and answer.uncertain)
         if not isinstance(answer.data, dict) or "result" not in answer.data:
-            raise ScriptFailure("Resolve から結果が返りませんでした。", uncertain=writes)
+            raise ScriptFailure(tr("Resolve から結果が返りませんでした。"), uncertain=writes)
         return answer.data["result"]
 
     # -- reading ---------------------------------------------------------------------------
@@ -334,7 +335,7 @@ class ResolveApi:
         if pulse is None:
             raise ScriptFailure(self.pulse_error)
         if not pulse.get("project"):
-            raise ScriptFailure("Resolve でプロジェクトを開いてください。")
+            raise ScriptFailure(tr("Resolve でプロジェクトを開いてください。"))
         return pulse["project"]["id"]
 
     async def timelines(self, project_id: str) -> dict[str, Any]:
@@ -361,7 +362,7 @@ class ResolveApi:
         try:
             clip = Clip.from_raw(raw)
         except ValueError as exc:
-            raise ScriptFailure(f"この素材の情報を読み取れません: {exc}") from exc
+            raise ScriptFailure(tr("この素材の情報を読み取れません: {0}", exc)) from exc
         return clip
 
     async def find_clips(self, project_id: str, refs: list[str]) -> list[Clip | None]:
@@ -426,8 +427,8 @@ class ResolveApi:
 def _readable(error: str) -> str:
     for code, text in _REASONS.items():
         if f"STUDIO:{code}" in error:
-            return text
+            return tr(text)
     if "timed out" in error:
-        return "Resolve の処理が時間内に終わりませんでした。"
+        return tr("Resolve の処理が時間内に終わりませんでした。")
     lines = [line for line in error.strip().splitlines() if line.strip()]
-    return f"Resolve の処理でエラーが起きました: {lines[-1].strip()[:300]}" if lines else "Resolve の処理でエラーが起きました。"
+    return tr("Resolve の処理でエラーが起きました: {0}", lines[-1].strip()[:300]) if lines else tr("Resolve の処理でエラーが起きました。")

@@ -21,6 +21,7 @@ from mcp.client.stdio import stdio_client
 from mcp.types import INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PaginatedRequestParams
 
 from .config import Program, data_dir
+from .i18n import tr
 
 log = logging.getLogger(__name__)
 
@@ -33,7 +34,7 @@ NOT_RUN = {INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS}
 
 def maybe_done(reason: str) -> str:
     """What people read about a change that was sent and never confirmed. Nothing in this app sends it again."""
-    return f"実行済みの可能性があります。{reason}同じ命令は送り直していません。Resolve の画面で確かめてください。"
+    return tr("実行済みの可能性があります。{0}同じ命令は送り直していません。Resolve の画面で確かめてください。", reason)
 
 
 @dataclass(frozen=True)
@@ -112,7 +113,7 @@ class MCPConnection:
                 self._set("absent", program.missing)
                 return False
             if any(c in program.command for c in "/\\") and not Path(program.command).is_file():
-                self._set("failed", f"プログラムが見つかりません: {program.command}")
+                self._set("failed", tr("プログラムが見つかりません: {0}", program.command))
                 return False
             self._stop = asyncio.Event()
             started: asyncio.Future[None] = asyncio.get_running_loop().create_future()
@@ -122,7 +123,7 @@ class MCPConnection:
                 await asyncio.wait_for(asyncio.shield(started), self.connect_timeout)
                 return True
             except TimeoutError:
-                reason = f"{self.connect_timeout:.0f} 秒待っても応答がありません。"
+                reason = tr("{0:.0f} 秒待っても応答がありません。", self.connect_timeout)
             except Exception as exc:  # the owner reports why it could not start
                 reason = str(exc) or type(exc).__name__
             await self._shut_down()
@@ -158,7 +159,7 @@ class MCPConnection:
 
     async def _own(self, started: asyncio.Future[None], stop: asyncio.Event) -> None:
         """Enter and leave every context manager of the connection in this one task."""
-        reason = "接続が切れました。"
+        reason = tr("接続が切れました。")
         errlog = _open_log(self.label)
         log_start = errlog.tell()
         try:
@@ -197,7 +198,7 @@ class MCPConnection:
             reason = _explain(exc)
             if not started.done() and "closed" in reason.lower():
                 said = _last_log_line(self.label, log_start)
-                reason = "起動直後に終了しました。" + (f"最後の出力: {said}" if said else "")
+                reason = tr("起動直後に終了しました。") + (tr("最後の出力: {0}", said) if said else "")
             log.warning("MCP %s ended: %s", self.label, reason)
         finally:
             errlog.close()
@@ -206,7 +207,7 @@ class MCPConnection:
                 started.set_exception(ConnectionError(reason))
                 started.exception()  # start() may have stopped waiting already
             elif self._owner is asyncio.current_task():
-                self._set("failed", "接続が切れました。サーバーのプログラムが終了しています。")
+                self._set("failed", tr("接続が切れました。サーバーのプログラムが終了しています。"))
 
     async def _handshake(self, session: ClientSession) -> None:
         init = await session.initialize()
@@ -256,15 +257,15 @@ class MCPConnection:
                 # A server that stopped answering cannot be trusted with the next call.
                 self._session = None
                 self._restart = asyncio.create_task(self.start())
-                return ToolResult(False, error=f"{timeout:.0f} 秒待っても、サーバーから応答がありませんでした。", uncertain=True)
+                return ToolResult(False, error=tr("{0:.0f} 秒待っても、サーバーから応答がありませんでした。", timeout), uncertain=True)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 code, reason = getattr(getattr(exc, "error", None), "code", 0), _explain(exc)
                 if code in NOT_RUN:
-                    return ToolResult(False, error=f"サーバーが命令を受け付けませんでした（{reason}）。")
-                lost = "応答を受け取る前に、サーバーとの接続が切れました。"
-                return ToolResult(False, error=lost if "closed" in reason.lower() else f"サーバーの応答を受け取れませんでした（{reason}）。", uncertain=True)
+                    return ToolResult(False, error=tr("サーバーが命令を受け付けませんでした（{0}）。", reason))
+                lost = tr("応答を受け取る前に、サーバーとの接続が切れました。")
+                return ToolResult(False, error=lost if "closed" in reason.lower() else tr("サーバーの応答を受け取れませんでした（{0}）。", reason), uncertain=True)
         answer = read_result(raw)
         if name == "run_script" and "timed out" in answer.error:  # Resolve's own server gave up on a script half-way
             answer.uncertain = True
@@ -278,7 +279,7 @@ class MCPConnection:
         """Why nothing can be sent now, or an empty string."""
         if self.ready:
             return ""
-        return self.error or ("サーバーにつないでいる途中です。" if self.state in ("ready", "connecting") else "サーバーに接続していません。")
+        return self.error or (tr("サーバーにつないでいる途中です。") if self.state in ("ready", "connecting") else tr("サーバーに接続していません。"))
 
 
 class ScriptFailure(Exception):
@@ -309,10 +310,10 @@ def read_result(raw: Any) -> ToolResult:
 
     error = ""
     if raw.is_error:
-        error = error_text(data) or "サーバーがエラーを返しました。"
+        error = error_text(data) or tr("サーバーがエラーを返しました。")
     elif isinstance(data, dict):
         if data.get("ok") is False or data.get("success") is False:
-            error = error_text(data) or "失敗しました（理由は返されていません）。"
+            error = error_text(data) or tr("失敗しました（理由は返されていません）。")
         elif data.get("error") and data.get("ok") is not True:
             error = error_text(data)
     return ToolResult(ok=not error, data=data, error=error, images=images)
@@ -348,9 +349,9 @@ def _explain(exc: BaseException) -> str:
     while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
         exc = exc.exceptions[0]
     if isinstance(exc, FileNotFoundError):
-        return "プログラムが見つかりません。"
+        return tr("プログラムが見つかりません。")
     if isinstance(exc, PermissionError):
-        return "プログラムを起動する権限がありません。"
+        return tr("プログラムを起動する権限がありません。")
     return getattr(getattr(exc, "error", None), "message", "") or str(exc) or type(exc).__name__
 
 

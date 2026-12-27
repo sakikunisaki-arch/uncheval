@@ -13,6 +13,7 @@ from typing import Any
 
 import jsonschema
 
+from .i18n import language, tr, tr_all
 from .llm import estimate_tokens
 from .mcp_bridge import ToolInfo
 
@@ -170,13 +171,15 @@ def needs_approval(name: str, risk: str, mode: str) -> bool:
 
 
 def label_of(name: str) -> str:
-    return KNOWN[name][1] if name in KNOWN else name
+    return tr(KNOWN[name][1]) if name in KNOWN else name
 
 
 def verb_of(name: str) -> str:
     """What the button that allows the call says: "削除する" instead of "OK"."""
     if name not in KNOWN:
-        return "実行する"
+        return tr("実行する")
+    if language() != "ja":
+        return label_of(name)
     noun = re.split("[をへ]", label_of(name))[-1]
     return {"読み込み": "読み込む", "書き出し": "書き出す", "書き換え": "書き換える"}.get(noun, f"{noun}する")
 
@@ -211,6 +214,9 @@ def item_ids(arguments: dict[str, Any]) -> list[str]:
     return [v for v in found if isinstance(v, str)]
 
 
+UNNAMED = "ID {0}…（名前が分かりません）"
+
+
 class NameBook:
     """Remembers what the ids in earlier results stand for, to show names instead of ids."""
 
@@ -236,14 +242,14 @@ class NameBook:
     def _describe(data: dict[str, Any], name: str) -> str:
         where = data.get("start_timecode") or data.get("start_tc") or ""
         if not where and isinstance(data.get("start_sec"), (int, float)):
-            where = f"先頭から {data['start_sec']:.2f} 秒"
-        length = f"、長さ {data['duration_sec']:.2f} 秒" if isinstance(data.get("duration_sec"), (int, float)) and "item_id" in data else ""
-        track = f"、トラック {data['track_index']}" if "item_id" in data and data.get("track_index") else ""
-        return f"{name}（{where}{length}{track}）" if where and "item_id" in data else name
+            where = tr("先頭から {0:.2f} 秒", data['start_sec'])
+        length = tr("、長さ {0:.2f} 秒", data['duration_sec']) if isinstance(data.get("duration_sec"), (int, float)) and "item_id" in data else ""
+        track = tr("、トラック {0}", data['track_index']) if "item_id" in data and data.get("track_index") else ""
+        return tr("{0}（{1}{2}{3}）", name, where, length, track) if where and "item_id" in data else name
 
     def show(self, value: Any) -> str:
         text = str(value)
-        return self.names.get(text) or (f"ID {text[:8]}…（名前が分かりません）" if re.fullmatch(r"[0-9a-fA-F-]{16,}", text) else text)
+        return self.names.get(text) or (tr(UNNAMED, text[:8]) if re.fullmatch(r"[0-9a-fA-F-]{16,}", text) else text)
 
 
 def explain(name: str, arguments: dict[str, Any], book: NameBook) -> dict[str, Any]:
@@ -252,19 +258,19 @@ def explain(name: str, arguments: dict[str, Any], book: NameBook) -> dict[str, A
     for key, value in arguments.items():
         if value is None or value == "" or value == [] or key in SETTLED.get(name, {}):
             continue
-        label = _ARGUMENTS.get(key, key)
+        label = tr(_ARGUMENTS.get(key, key))
         if key in _IDS:
             values = value if isinstance(value, list) else [value]
             shown = [book.show(v if not isinstance(v, dict) else v.get("clip_id") or v.get("name") or json.dumps(v, ensure_ascii=False)) for v in values]
             text = "\n".join(shown)
-            if any("名前が分かりません" in s for s in shown):
-                warnings.append("対象の名前を確認できません。先に一覧を確認するよう、チャットで頼むと安全です。")
+            if any(s == tr(UNNAMED, s[3:11]) for s in shown):
+                warnings.append(tr("対象の名前を確認できません。先に一覧を確認するよう、チャットで頼むと安全です。"))
             if len(values) > 1:
-                label = f"{label}（{len(values)} 件）"
+                label = tr("{0}（{1} 件）", label, len(values))
         elif isinstance(value, bool):
-            text = "はい" if value else "いいえ"
+            text = tr("はい") if value else tr("いいえ")
         elif key in _SECONDS and isinstance(value, (int, float)):
-            text = f"{value:g} 秒"
+            text = tr("{0:g} 秒", value)
         elif isinstance(value, (dict, list)):
             text = json.dumps(value, ensure_ascii=False, indent=1)
         else:
@@ -272,16 +278,16 @@ def explain(name: str, arguments: dict[str, Any], book: NameBook) -> dict[str, A
         # Never shortened: people can only approve what they were able to read. Long ones scroll.
         rows.append({"key": key, "label": label, "value": text})
     if name == "edit_delete_clips" and arguments.get("ripple"):
-        warnings.append("この時間が全トラックから切り取られ、後ろがすべて前へ詰まります。")
+        warnings.append(tr("この時間が全トラックから切り取られ、後ろがすべて前へ詰まります。"))
     if name == "edit_clip_properties" and arguments.get("ripple_on_speed"):
-        warnings.append("速度に合わせて長さが変わり、後ろがすべて動きます。")
+        warnings.append(tr("速度に合わせて長さが変わり、後ろがすべて動きます。"))
     if name == "edit_markers" and arguments.get("action") == "delete" and not {"frame", "offset_sec", "position_tc"} & arguments.keys():
         color = arguments.get("color") or "Blue"  # the server's own default
-        warnings.append("すべてのマーカーを消します。" if color == "All" else f"色が {color} のマーカーを、すべて消します。")
+        warnings.append(tr("すべてのマーカーを消します。") if color == "All" else tr("色が {0} のマーカーを、すべて消します。", color))
     if name == "resolve_save_project":
-        warnings.append("いまの状態で上書き保存します。保存前の状態には戻せません。")
+        warnings.append(tr("いまの状態で上書き保存します。保存前の状態には戻せません。"))
     if name not in KNOWN:
-        warnings.append("このアプリが内容を知らないツールです。何をするツールか確かめてから許可してください。")
+        warnings.append(tr("このアプリが内容を知らないツールです。何をするツールか確かめてから許可してください。"))
     return {"title": label_of(name), "verb": verb_of(name), "rows": rows, "warnings": list(dict.fromkeys(warnings))}
 
 
@@ -290,7 +296,7 @@ def explain(name: str, arguments: dict[str, Any], book: NameBook) -> dict[str, A
 
 def summary_of(info: ToolInfo) -> tuple[str, str]:
     """The description without the argument list, and the argument list."""
-    head, *rest = re.split(r"\n\s*Args:\s*\n", info.description, maxsplit=1)
+    head, *rest = re.split(r"\n\s*Args:\s*\n", tr(info.description), maxsplit=1)
     return " ".join(head.split()), rest[0] if rest else ""
 
 
@@ -312,11 +318,11 @@ def definition(info: ToolInfo) -> dict[str, Any]:
                 notes[key] = match.group(2).strip()
             elif key and line.strip():
                 notes[key] += " " + line.strip()
-    schema = simplify(info.schema)
+    schema = simplify(tr_all(info.schema))
     for key, note in notes.items():
         if key in schema.get("properties", {}):
             schema["properties"][key].setdefault("description", note[:300])
-    return {"type": "function", "function": {"name": info.name, "description": OWN.get(info.name) or head[:600], "parameters": schema}}
+    return {"type": "function", "function": {"name": info.name, "description": tr(OWN.get(info.name, "")) or head[:600], "parameters": schema}}
 
 
 def simplify(schema: dict[str, Any], root: dict[str, Any] | None = None, depth: int = 0) -> dict[str, Any]:
@@ -364,14 +370,14 @@ def read_arguments(raw: str, schema: dict[str, Any]) -> tuple[dict[str, Any] | N
     try:
         value = json.loads(raw) if raw.strip() else {}
     except ValueError:
-        return None, "引数の JSON が途中で切れているか、壊れています。何も実行していません。正しい JSON で、もう一度呼び出してください。"
+        return None, tr("引数の JSON が途中で切れているか、壊れています。何も実行していません。正しい JSON で、もう一度呼び出してください。")
     if isinstance(value, str):  # some models encode the arguments twice
         try:
             value = json.loads(value)
         except ValueError:
             value = None
     if not isinstance(value, dict):
-        return None, "引数はオブジェクトで渡してください。何も実行していません。"
+        return None, tr("引数はオブジェクトで渡してください。何も実行していません。")
     clean = simplify(schema)
     properties = clean.get("properties", {})
     value = {k: _coerce(v, properties.get(k, {})) for k, v in value.items()}
@@ -379,12 +385,12 @@ def read_arguments(raw: str, schema: dict[str, Any]) -> tuple[dict[str, Any] | N
     value = {k: v for k, v in value.items() if v is not None or k in clean.get("required", [])}
     unknown = [k for k in value if properties and k not in properties]
     if unknown:
-        return None, f"存在しない引数です: {', '.join(unknown)}。使える引数: {', '.join(properties)}。何も実行していません。"
+        return None, tr("存在しない引数です: {0}。使える引数: {1}。何も実行していません。", ', '.join(unknown), ', '.join(properties))
     try:
         jsonschema.validate(value, clean)
     except jsonschema.ValidationError as exc:
         where = ".".join(str(p) for p in exc.absolute_path)
-        return None, f"引数が正しくありません{f'（{where}）' if where else ''}: {exc.message[:200]}。何も実行していません。"
+        return None, tr("引数が正しくありません{0}: {1}。何も実行していません。", tr("（{0}）", where) if where else '', exc.message[:200])
     except jsonschema.SchemaError:
         pass
     return value, ""
@@ -434,7 +440,7 @@ def compact(data: Any, limit: int, rest: str = "") -> str:
         out = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         if estimate_tokens(out) <= limit:
             return out
-    return json.dumps({"note": "結果が大きすぎるため省略しました。範囲や件数を絞って、もう一度確認してください。"}, ensure_ascii=False)
+    return json.dumps({"note": tr("結果が大きすぎるため省略しました。範囲や件数を絞って、もう一度確認してください。")}, ensure_ascii=False)
 
 
 def _tidy(value: Any) -> Any:
@@ -453,8 +459,8 @@ def _shorten(value: Any, longest: int | None, text: int | None) -> Any:
     if isinstance(value, list):
         if longest is not None and len(value) > longest:
             head = [_shorten(v, longest, text) for v in value[:longest]]
-            return [*head, f"…ほか {len(value) - longest} 件を省略（全 {len(value)} 件）"]
+            return [*head, tr("…ほか {0} 件を省略（全 {1} 件）", len(value) - longest, len(value))]
         return [_shorten(v, longest, text) for v in value]
-    if isinstance(value, str) and text is not None and len(value) > text and not value.startswith("…ほか"):
-        return f"{value[:text]}…（全 {len(value)} 文字のうち {text} 文字）"
+    if isinstance(value, str) and text is not None and len(value) > text and not value.startswith(("…ほか", "… and ")):
+        return tr("{0}…（全 {1} 文字のうち {2} 文字）", value[:text], len(value), text)
     return value

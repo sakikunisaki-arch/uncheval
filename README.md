@@ -1,305 +1,323 @@
 # UnCheval
 
-## 概要
+English | [日本語](README.ja.md)
 
-DaVinci Resolve Studio の編集を、手元で動く LLM（LM Studio など）と進めるためのデスクトップアプリです。番組の内容を外部のサービスへ送らずに、次の3つの作業ができます。
+## Overview
 
-| 画面 | できること |
+UnCheval is a desktop app for editing in DaVinci Resolve Studio together with an LLM that runs on your side (LM Studio, for example). Without sending your program to any outside service, it does three kinds of work.
+
+| Page | What it does |
 | --- | --- |
-| **ダイジェスト** | 完成した番組から、指定した長さの短い版の案を作り、Resolve に新しいタイムラインとして並べます。 |
-| **素材整理** | 素材を「残す・要確認・外す候補」に分けます。素材は消しません。決めるのは人です。 |
-| **チャット** | 開いているタイムラインを、言葉で編集します。変更の前に、何がどう変わるかを見せてたずねます。 |
+| **Digest** | Makes a draft of a short version, in the length you ask for, from a finished program, and lays it out in Resolve as a new timeline. |
+| **Sort footage** | Sorts footage into "Keep", "Review" and "Drop". No footage is deleted. You decide. |
+| **Chat** | Edits the open timeline as you ask in your own words. Before a change, it shows what will change and how, and asks. |
 
-新しいタイムラインの fps、解像度、走査方式は、**使う素材に合わせます**。プロジェクトの設定が毎回違っていても、そのまま使えます。
+The frame rate, resolution and scan type of a new timeline **follow the source you use**. It works as it is even if every project has different settings.
 
-**Windows と macOS に対応するアプリとして作っています。**
+The window is in **English or Japanese**. A new installation starts in English.
 
-> **macOS での動作は、これから確かめます。** いままでの確認は、すべて Windows 11 で行いました。詳しくは「[既知の制約](#既知の制約)」を見てください。
+**UnCheval is made for Windows and macOS.**
 
-## 動作環境
+> **It has not been tried on macOS yet.** Everything so far was checked on Windows 11. See "[Known limits](#known-limits)".
 
-| 項目 | 内容 |
+## Requirements
+
+| Item | Details |
 | --- | --- |
-| OS | Windows 11、または Apple シリコンの Mac（macOS 14 以降）。macOS での動作は、これから確かめます。Intel の Mac では、必要な部品がそろいません。 |
-| DaVinci Resolve | **Studio 21.1 以降**（確かめた版は 21.1.2）。環境設定 →「システム」→「一般」の「外部スクリプトに使用」を「ローカル」にします。 |
-| LLM のサーバー | LM Studio など、OpenAI 互換の API を持つもの。文脈の長さは 16,000 トークン以上をおすすめします。画像を読めるモデルなら、画の見どころとテロップの強さも評価します。 |
-| uv | 部品の用意に使います。先に[公式の手順](https://docs.astral.sh/uv/)で入れておきます。Python は 3.12 を使い、なければ uv が用意します。 |
-| WebView2 ランタイム | 画面の表示に使います。Windows 11 には、初めから入っています。 |
-| 書き起こし | 音声を文字に起こすときに使います。NVIDIA の GPU（空きメモリー 6.5GB 以上）があると速くなります。なければ CPU で動きます。Mac では CPU で動かします。部品とモデルで、約5GB の空き容量が要ります。詳しくは「[文字起こし](#文字起こし)」を見てください。 |
-| sibling MCP server（`davinci-resolve-mcp` 0.2） | チャットで、クリップの配置、移動、トリム、削除などをするときに使います。このリポジトリには入っていません。このフォルダーと並べて置きます。なくても起動でき、ほかの機能は使えます。 |
+| OS | Windows 11, or a Mac with Apple silicon (macOS 14 or later). It has not been tried on macOS yet. Some of the parts it needs do not exist for Intel Macs. |
+| DaVinci Resolve | **Studio 21.1 or later** (checked with 21.1.2). In Preferences → "System" → "General", set "External scripting using" to "Local". |
+| LLM server | LM Studio or another server with an OpenAI-compatible API. A context length of 16,000 tokens or more is recommended. If the model can read images, it also rates the picture and the strength of on-screen text. |
+| uv | Sets up the parts. Install it first, as described in the [official guide](https://docs.astral.sh/uv/). Python 3.12 is used; uv gets it if you do not have it. |
+| WebView2 Runtime | Shows the window. It comes with Windows 11. |
+| Transcription | Turns the audio into text. An NVIDIA GPU with 6.5 GB or more of free memory makes it faster. Without one it runs on the CPU, and so it does on a Mac. The parts and the model need about 5 GB of disk space. See "[Transcription](#transcription)". |
+| sibling MCP server (`davinci-resolve-mcp` 0.2) | Needed for placing, moving, trimming and deleting clips in the chat. It is not part of this repository. Put it next to this folder. The app starts without it, and everything else works. |
 
-初めて起動するときは、部品を取得するためにインターネットへの接続が要ります。
+The first start needs an internet connection to download the parts.
 
-## 起動方法
+## Starting
 
 ### Windows
 
-1. 初めてのときは `start_win.bat` をダブルクリックします。足りない部品があれば用意し、同じフォルダーにショートカット「UnCheval」を作って、アプリを開きます。
-2. 次からは、ショートカットから開けます。デスクトップへのコピーや、タスクバーへのピン留めもできます。
+1. The first time, double-click `start_win.bat`. It sets up the parts that are missing, makes a shortcut "UnCheval" in the same folder, and opens the app.
+2. From then on, you can open the app from the shortcut. You can also copy it to the desktop or pin it to the taskbar.
 
-フォルダーを移したときは、`start_win.bat` をもう一度実行してください。ショートカットを作り直します。
+If you move the folder, run `start_win.bat` once more. It makes the shortcut again.
 
-ブラウザは使いません。通信の番号（ポート）は起動のたびに空いているものを選ぶので、ほかのアプリとはぶつかりません。
+No browser is used. The port is a free one chosen at every start, so it does not collide with other apps.
 
-### macOS（動作は、これから確かめます）
+### macOS (not tried yet)
 
-`start_mac.command` をダブルクリックします。足りない部品があれば用意して、アプリを開きます。開けないときは、先にターミナルで `chmod +x start_mac.command` を実行してください。作業中にウィンドウを閉じるときの確認は、Windows だけで出ます。
+Double-click `start_mac.command`. It sets up the parts that are missing and opens the app. If it does not open, first run `chmod +x start_mac.command` in the Terminal. Only on Windows does the app ask before the window is closed during a job.
 
-## 最初の設定
+## First settings
 
-右上の「設定」を開きます（Ctrl + ,）。
+Open "Settings" at the top right (Ctrl + ,).
 
-1. **モデル** — LM Studio で認証を有効にしている場合は、API トークンを貼り付けます。使うモデルを選び、「保存して接続を確かめる」を押します。
-   モデルを選ばなければ、読み込み済みのモデルを使います。読み込まれていないモデルを、このアプリが勝手に読み込むことはありません。
-2. **Resolve** — つながっていれば、することはありません。
-3. **システムプロンプト**（書かなくても使えます） — モデルにいつも守ってほしいことを、ダイジェスト、素材整理、チャットに分けて書けます。もともとの指示に書き足す形で、次に始める作業から効きます。もともとの指示も、そこで読めます。今回だけの指示は、作業の「伝えておくこと」に書きます。両方が食い違うときは、「伝えておくこと」が優先されます。
+1. **Language** — Choose English or 日本語 for the window. The instructions to the model, the reasons, the summary and the markers are in this language too. The language spoken in the program is chosen separately when you start a job.
+2. **Model** — If authentication is turned on in LM Studio, paste the API token. Choose the model and press "Save and check the connection".
+   If you choose no model, the loaded one is used. The app never loads a model by itself.
+3. **Connection to Resolve** — If it is connected, there is nothing to do.
+4. **System prompt** (optional) — Write what the model should always keep to, separately for the digest, for sorting and for the chat. It is added to the built-in instructions, which you can read there, and is used from the next job on. What is meant for one job only goes under "Notes for the model" of that job. If the two disagree, the notes win.
 
-## 使い方
+## How to use it
 
-### ダイジェスト
+### Digest
 
-1. 素材を選び、長さを決めます。カット数や、伝えておくこと（「結末は明かさない」など）も書けます。
-2. 「案を作る」を押すと、モデルが次の順に考えます。長さは、アプリがフレーム単位で合わせます。
-   1. 文字起こしの全体を読み、番組の要約と主題をまとめ、それに合う構成を考えます。要約に書いた場面は、必ず構成のどこかに入れます。
-   2. 構成のそれぞれの部分を伝えられる場所を、文字起こしから探します。見つからない部分は、もう一度探します。
-   3. 画像を読めるモデルなら、見つけた場所とその前後の静止画を見て、構成のどの部分の画かを確かめます。
-   4. 構成に沿ってカットを選び、並べます。候補があるのに抜けた部分は、アプリがカットを足すか、入れ替えます。
+1. Choose a clip and set the length. You can also set the number of cuts, the spoken language, and notes such as "Do not give away the ending".
+2. Press "Make a draft". The model thinks in this order. The app fits the length to the frame.
+   1. It reads the whole transcript, sums up the program and its theme, and thinks of an outline that suits it. Every scene in the summary gets a place in the outline.
+   2. It searches the transcript for places that can tell each part of the outline. For parts where it finds none, it searches again.
+   3. If the model can read images, it looks at stills of those places and around them, to see which part of the outline they show.
+   4. It chooses and orders the cuts along the outline. If a part was left out although there are candidates, the app adds or swaps a cut.
 
-   要約は、地図の下の「全体要約」にいつも出ます。考えた構成は、その中の「この要約から考えた構成」を開くと読めます。それぞれの部分を伝えるカットの番号も出ます。構成を変えたいときは、「伝えておくこと」に書いて、新しいダイジェストを作ります。文字起こしを使わないときは、要約は作らず、画だけで選びます。
-3. 案を直します。カットを選ぶと、IN / OUT の調整、並べ替え、固定ができます。右の文字起こし（使わないときは画の一覧）から選んで、カットに加えることもできます。
-   手で IN / OUT を動かしたカットは固定され、「長さを合わせる」を押しても動きません。案を作り直しても、「元に戻す」で前の案に戻せます。
-4. 「Resolve に反映」を押すと、作るものと変えないものを表示します。確かめて「反映する」を押すと、新しいタイムラインができます。「音のつなぎ」と「末尾のフェードアウト」は、タイムラインのフレーム数で決めます。
-   素材と違う fps を選ぶこともできますが、カットの前後が、素材のコマ数で 1〜4 コマ短くなることがあります。そのときは、作成の前に知らせます。
-   ドロップフレームの fps（23.976、29.97、59.94）の素材から、ノンドロップフレームの fps（24、25、30、50、60）のタイムラインは作れません。24、30、60 の素材から、ドロップフレームの fps も作れません。Resolve 21.1.2 が違う場所の映像を置いたり、応答しなくなったりしたためです。
-5. できたタイムラインを Resolve から読み戻し、カットの位置、長さ、設定が予定どおりかを照合して表示します。
-   途中で止まって作りかけが Resolve に残ったときは、その名前と「作りかけを削除」のボタンが出ます。
+   The summary is always shown under "Summary", below the map. Open "The outline made from this summary" in it to read the outline, with the numbers of the cuts that tell each part. To change the outline, write it under "Notes for the model" and start a new digest. If no transcript is used, there is no summary, and the choice is made by the pictures alone.
+3. Improve the draft. Select a cut to adjust its In and Out, to reorder it or to lock it. You can also add cuts from the transcript on the right (or from the list of pictures, if no transcript is used).
+   A cut whose In or Out you moved by hand is locked, and "Fit length" does not touch it. If you make a new draft, "Undo" brings the earlier one back.
+4. Press "Send to Resolve" to see what will be made and what stays unchanged. Check it and press "Send" to create the new timeline. "Audio crossfade" and "Fade out at the end" are set in frames of the timeline.
+   You can choose a frame rate other than that of the source, but the ends of a cut may then become 1 to 4 source frames shorter. The app tells you before it creates the timeline.
+   A timeline with a non-drop-frame rate (24, 25, 30, 50, 60) cannot be made from a source with a drop-frame rate (23.976, 29.97, 59.94). Nor can a drop-frame rate be made from 24, 30 or 60. Resolve 21.1.2 placed the wrong part of the video, or stopped responding, when this was tried.
+5. The app reads the new timeline back from Resolve, compares the position and length of the cuts and the settings with the plan, and shows the result.
+   If something stops on the way and an unfinished timeline is left in Resolve, you see its name and a button "Delete the unfinished one".
 
-### 素材整理
+### Sort footage
 
-1. 素材を選びます（Ctrl キーを押しながら選ぶと、まとめて処理できます）。「見分ける」を押します。
-2. 「外す候補」だけを、ざっと確認します。理由、確信度、根拠の発話、静止画が見られます。
-   残すなら `1`、要確認なら `2`、外すなら `3` を押します。
-3. 「Resolve に反映」を押し、確かめて「反映する」を押すと、全部を並べたタイムラインができます。外す候補は**無効クリップ**になり、理由と、素材のタイムコードがマーカーに入ります。詰めた版も作れます。
-4. 人が仕上げたタイムラインがあれば、「その他の操作」→「完成した編集と突き合わせる」で、**使ったカットを外す候補に入れていなかったか**を調べられます。
+1. Choose the footage (hold Ctrl to choose several clips) and press "Judge".
+2. Look through "Drop" only. You see the reason, the confidence, the words it is based on, and stills.
+   Press `1` to keep, `2` for review, `3` to drop.
+3. Press "Send to Resolve", check it and press "Send". You get a timeline with everything on it. Dropped parts become **disabled clips**, with the reason and the source timecode in markers. A closed-up version without them can be made too.
+4. If you have a timeline that a person finished, "More actions" → "Compare with a finished edit" shows **whether a shot that was used would have been dropped**.
 
-切り過ぎを防ぐため、次のものは「外す候補」に入れず、「要確認」か「残す」にします。最初の2つの基準は「切り過ぎを防ぐ設定」で変えられます。
+So that not too much is dropped, the following goes under "Review" or "Keep", never under "Drop". The first two limits can be changed in "Settings against dropping too much".
 
-- 確信度が 70% より低いもの
-- 2秒より短いもの（外す所の前後にも、1秒ずつ「のりしろ」を残します。どちらの長さも、判定の後に右の詳細で変えられます）
-- モデルが判定しなかったものと、理由のないもの
-- 言い直しや重複のうち、残る方のテイクを確かめられないもの（残る方を人が外したときも、もう一方は「要確認」に戻ります）
-- 発話のない所のうち、画を確認していないものと、画が良いもの
-- 発話のある所のうち、画だけが良くないもの
+- Parts with a confidence below 70%
+- Parts shorter than 2 seconds (handles of 1 second are also kept on each side of what is dropped. Both lengths can be changed in the details on the right after the judging)
+- Parts the model did not judge, and parts without a reason
+- Retakes and repeats whose remaining take cannot be found (if you drop the remaining take yourself, the other one goes back to "Review")
+- Parts without speech whose picture was not looked at, or whose picture is good
+- Parts with speech where only the picture is bad
 
-### チャット
+### Chat
 
-開いているタイムラインの編集を、言葉で頼みます。「2番目のクリップを消して」「この番組から短い抜粋を作って」のように書きます。
+Ask for edits of the open timeline in your own words, such as "Delete the second clip" or "Make a short excerpt of this program".
 
-- 変更の前に、対象のクリップ、リンクした音声、何がどう変わるかを表示してたずねます。「実行しない」を選ぶと、続けて予定していた操作も止まります。
-- クリップの**配置と移動**は、置く先が全部空いているときだけ行います。上書きや、途中で切れた配置はしません。すぐ後ろに続けるのは大丈夫です。
-  リンクした音声が入るトラックも調べます。1コマでも重なるとき、置く先や素材を読み取れないときは、理由を示して実行しません。
-- ドロップフレームの fps（23.976、29.97、59.94 など）とノンドロップフレームの fps（24、25、30、50、60 など）をまたぐ配置と移動、fps が分からない素材の配置と移動は、実行しません。
-  音声ファイルは、それ自身の fps を持たないので、どちらのタイムラインにも置けます。Text+ や、素材がメディアプールから消えたクリップは、fps を確かめられないので、Resolve の画面で動かしてください。
-- **静止画**の配置と移動は、実際の Resolve で確かめられていないので、チャットからは行いません。Resolve の画面で行ってください。ダイジェストと素材整理でも、静止画は選べません。
-- 「配置する」「移動する」を押した後も、命令を送る直前に、置く先と fps をもう一度読んで確かめます。たずねた内容と違っていれば、中止します。
-- 範囲を言わなければ、素材のイン点からアウト点まで（なければ全体）を置きます。
-- トリムでのばした先に別のクリップがあるときは、消えるクリップを赤い斜線で示します。「後ろを詰める」削除は、同じ時間にある別のトラックのクリップも切り取るので、それも示します。詰める時間にマーカーがあるときも、先に知らせます。
-- 映像を消すと、リンクした音声も一緒に消します。音声を残したいときは、そう書いてください。
-- リンクしたクリップは、映像も音声も同じ長さだけトリムします。音声を先に始めたり、後まで残したりした編集のずれは、そのまま残ります。どれかの素材が足りないときは、全部をのばせる長さまでにして、先に知らせます。片方だけなら、「リンクしたクリップはそのままで」と書いてください。
-- ロックしたトラックが関わる配置、移動、トリムは、映像だけ、音声だけが変わってしまうので、実行しません。削除では、ロックしたトラックに残るクリップや、「後ろを詰める」ときに動かないことを、先に知らせます。
-- 標準のテロップ、ジェネレーター、字幕は、チャットからはトリムできません。Resolve の画面で行ってください。
-- 実行した後は、タイムラインを読み直して、実際に変わったことを表示します。うまくいかなかったときも、途中まで変わったかどうかが分かります。サーバーが返した理由は英語のため、「サーバーの説明（英語）」に分けています。
-- 命令を送った後に接続が切れたとき、時間切れのとき、途中で「停止」したときは、「実行済みの可能性があります」と表示します。**同じ命令は送り直しません。** 続きの変更も止めるので、Resolve の画面で確かめてください。
-  その次の変更は、どの設定でも、前の操作の結果が分からないことを示してからたずねます。
-- 長い番組の全体から選ぶ作業は、ダイジェストか素材整理の画面が確実です。チャットでは、長い文字起こしを一度に覚えきれないことがあります。
+- Before a change, the app shows the clips, the linked audio, and what will change and how, and asks. If you choose "Do not run", the changes planned after it stop too.
+- Clips are **placed and moved** only if the whole target is free. The app does not overwrite, and it does not place part of a clip. Placing one directly after another clip is fine.
+  The tracks that take the linked audio are checked too. If a single frame overlaps, or the target or the source cannot be read, the app gives the reason and does not run it.
+- Placing and moving between drop-frame rates (23.976, 29.97, 59.94 and so on) and non-drop-frame rates (24, 25, 30, 50, 60 and so on), and with sources whose frame rate is unknown, is not run.
+  Audio files have no frame rate of their own, so they can go on either kind of timeline. The frame rate of Text+ and of clips whose source is gone from the media pool cannot be checked. Move them in Resolve.
+- **Stills** are not placed or moved from the chat, because this could not be checked with the real Resolve. Do it in Resolve. Stills cannot be chosen in the digest or in sorting either.
+- After you agree, the app reads the target and the frame rate once more right before it sends the command. If they differ from what you were asked about, it stops.
+- If you name no range, the source is placed from its In to its Out point (all of it, if there are none).
+- If a trim extends over another clip, the clips that would be lost are shown with red stripes. A ripple delete also cuts clips on other tracks at the same time, so those are shown as well. If there are markers in the time that is closed, the app tells you first.
+- Deleting video also deletes the linked audio. If you want to keep the audio, say so.
+- Linked clips are trimmed by the same amount, picture and sound. The offsets of J-cuts and L-cuts stay as they are. If one of the sources is too short, all are extended only as far as possible, and the app tells you first. To trim only one of them, write "leave the linked clip as it is".
+- Placing, moving and trimming that involves a locked track is not run, because only the picture or only the sound would change. For a delete, the app tells you first about clips that remain on locked tracks and about what will not move in a ripple.
+- Built-in titles, generators and subtitles cannot be trimmed from the chat. Do it in Resolve.
+- After a change, the app reads the timeline again and shows what really changed. If something failed, you can see whether part of it was changed. Reasons returned by the server are kept apart under "Description by the server".
+- If the connection is lost, the time runs out or you press "Stop" after a command was sent, you see "This may already have been carried out". **The same command is not sent again.** The changes after it stop too. Check in Resolve.
+  Before the next change, whatever your settings, the app says that the result of the earlier one is not known, and asks.
+- To choose from a whole long program, the digest and sorting pages are more reliable. In the chat, the model may not be able to hold a long transcript at once.
 
-### 書き出し
+### Export
 
-「その他の操作」（「…」）→「CSV で書き出す」で、カットや判定の一覧を保存できます。表計算や集計に使います。
+"More actions" ("…") → "Export as CSV" saves the list of cuts or verdicts, for spreadsheets and statistics.
 
-### 文字起こし
+### Transcription
 
-素材の音声を、Whisper large-v3 で文字に起こします。このパソコンの中だけで動き、音声も文字も外部へ送りません。Resolve の文字起こしは使いません。
+The audio is transcribed with Whisper large-v3. It runs on this computer only, and neither the audio nor the text is sent anywhere. The transcription of Resolve is not used.
 
-- ダイジェストと素材整理では、始めたときに書き起こします。チャットでは、文字起こしを読むときに書き起こします。
-- 25分の番組で、GPU なら約1〜3分、CPU では約6〜8分かかります。ファイルを読む時間を含みます。GPU の空きメモリーが 6.5GB より少なければ、CPU で動かします。先に LLM を読み込んでいると、空きが足りずに CPU で動くことがあります。急ぐときは、LLM を外してから始めます。
-- 結果は残しておくので、同じファイルを2回書き起こすことはありません。それを使った作業をすべて消すと、一緒に消えます。
-- 言葉は日本語として聞き取ります。先頭の2チャンネルを混ぜて聞き、そこが無音なら、次の2チャンネルを聞きます。
-- 時刻は少し早めに出るので、行の終わりを 0.15 秒延ばしています。声の前には、間が少し多めに入ります。
-- 同じ読みの漢字の誤りや、固有名詞の誤りがあります。テロップなどに使うときは、必ず確かめてください。
-- 書き起こせないのは、複合クリップなど、ひとつのファイルでできていない素材と、サブクリップや fps を変えた素材など、もとのファイルと長さが違う素材です。別に録った音声をリンクした素材では、映像のファイルに入っている音声を聞きます。
+- In the digest and in sorting, it is made when the job starts. In the chat, it is made when a transcript is read.
+- A 25-minute program takes about 1 to 3 minutes on a GPU and about 6 to 8 minutes on a CPU, including reading the file. If the GPU has less than 6.5 GB of free memory, the CPU is used. This can happen when an LLM is already loaded. If you are in a hurry, unload the LLM before you start.
+- The result is kept, so the same file is not transcribed twice. It is deleted once you have deleted all the jobs that used it.
+- Choose the language of the program under "Spoken language" before you start. "Detect automatically" is chosen at first in the English window, and Japanese in the Japanese one. If the detection gets it wrong, choose the language and start a new job.
+- The first two channels are mixed and heard. If they are silent, the next two are used.
+- Times tend to come out slightly early, so the end of each line is extended by 0.15 seconds. There is a little extra room before a voice.
+- Names are sometimes wrong. Always check them before you use them in titles.
+- It cannot transcribe sources that are not made of a single file, such as compound clips, or sources whose length differs from the file, such as subclips and clips with a changed frame rate. If separately recorded audio is linked to a clip, the audio inside the video file is heard.
 
-モデル（約3GB）は、このアプリが勝手にダウンロードすることはありません。まだないパソコンでは、このフォルダーで次を1回実行します。
+The app never downloads the model (about 3 GB) by itself. On a computer that does not have it yet, run this once in this folder.
 
 ```powershell
 .venv\Scripts\hf.exe download Systran/faster-whisper-large-v3
 ```
 
-Mac では、ターミナルで次を実行します。
+On a Mac, run this in the Terminal.
 
 ```bash
 .venv/bin/hf download Systran/faster-whisper-large-v3
 ```
 
-### 文字起こしを使わないとき
+### Without a transcript
 
-文字起こしは、なくても使えます。始める前に「音声を文字に起こして使う」を外せます。
+The app also works without a transcript. Turn off "Transcribe the audio and use it" before you start.
 
-| モデル | ダイジェスト | 素材整理 |
+| Model | Digest | Sort footage |
 | --- | --- | --- |
-| 画像を読める | 全体から選んだ静止画（40枚まで）を見て、案を作ります。 | 静止画（1回に96枚まで）を見て、見分けます。 |
-| 画像を読めない | 等間隔に取り出した、**仮の案**を作ります。画を確かめて差し替えてください。 | 見分けられないので、すべて「要確認」に入れます。 |
+| Can read images | Makes a draft from stills chosen across the whole clip (up to 40). | Judges by stills (up to 96 at a time). |
+| Cannot read images | Makes a **provisional draft** at equal intervals. Look at the pictures and replace the cuts. | It cannot judge, so everything goes under "Review". |
 
-話の内容が分からないので、カットの前後で言葉が途中で切れることがあります。右の「画の一覧」には、素材を同じ長さに区切った静止画が並びます。
+What is said is not known, so a cut may begin or end in the middle of a word. "Pictures" on the right lists stills of the source at equal intervals.
 
-### 消す
+### Deleting jobs
 
-画面の上の「消す」で、開いているダイジェストや素材整理の記録を消します。左の一覧の下の「すべて消す」では、一覧に出ている分をまとめて消します（実行中のものと「ほかのプロジェクト」の分は残ります）。どちらも元には戻せません。Resolve に作成したタイムラインと素材は、そのまま残ります。
+"Delete" at the top deletes the record of the open digest or sorting. "Clear all" below the list on the left deletes everything in the list at once (jobs that are running and those under "Other projects" stay). Neither can be undone. The timelines created in Resolve and the sources stay as they are.
 
-### キー操作
+### Keyboard
 
-| 操作 | キー |
+| Action | Keys |
 | --- | --- |
-| 画面の切り替え | Ctrl + 1 / 2 / 3 |
-| 設定 | Ctrl + , |
-| 元に戻す / やり直す | Ctrl + Z / Ctrl + Y |
-| カットや区間の移動 | ↑ ↓ |
-| 区間を10ずつ移動（素材整理） | Page Up / Page Down |
-| まとめて選ぶ | Shift + ↑ ↓ |
-| カットの並べ替え / 外す / 固定 | Alt + ↑ ↓ / Delete / L |
-| 残す / 要確認 / 外す候補 | 1 / 2 / 3 |
-| モデルの判定に戻す | 0 |
-| チャットで送る / 改行 | Enter / Shift + Enter |
+| Switch the page | Ctrl + 1 / 2 / 3 |
+| Settings | Ctrl + , |
+| Undo / redo | Ctrl + Z / Ctrl + Y |
+| Move between cuts or parts | ↑ ↓ |
+| Move by 10 parts (sorting) | Page Up / Page Down |
+| Select several | Shift + ↑ ↓ |
+| Reorder / remove / lock a cut | Alt + ↑ ↓ / Delete / L |
+| Keep / Review / Drop | 1 / 2 / 3 |
+| Back to the verdict of the model | 0 |
+| Send / new line in the chat | Enter / Shift + Enter |
 
-## サーバーがないとき
+## When a server is missing
 
-Resolve とのやり取りには、2つの MCP サーバーを使います。どちらがなくても、アプリは起動します。使えない操作は、理由を表示して止めます。つながっているかどうかは、「設定」→「Resolve との接続」で分かります。
+The app uses two MCP servers to talk to Resolve. It starts even if either is missing, and stops what cannot be done with the reason. "Settings" → "Connection to Resolve" shows whether they are connected.
 
-| ないもの | 使えないこと | 使えること |
+| Missing | What does not work | What works |
 | --- | --- | --- |
-| sibling MCP server（`davinci-resolve-mcp`） | チャットでの、クリップの配置、移動、トリム、削除、設定の変更、トランジション、マーカー、再生ヘッド、トラックとビンの操作、素材の読み込み、プロジェクトの保存、タイムラインやページの切り替え | ダイジェスト、素材整理。チャットでの、素材、文字起こし、静止画、タイムラインの確認と、新しいタイムラインの作成 |
-| Resolve に付属のサーバー | 素材とタイムラインの読み取り。ダイジェストと素材整理の新しい案と「Resolve に反映」。チャットでの、文字起こしと静止画の確認、新しいタイムラインの作成、クリップの配置と移動 | 保存済みの作業の表示、手直し、書き出し。モデルとの会話。チャットでのそのほかの変更（影響を確かめられないことを示し、どの設定でもたずねます） |
-| 両方（Resolve が起動していないときも同じ） | Resolve の読み取りと変更のすべて | 保存済みの作業の表示、手直し、書き出し。モデルとの会話。設定 |
+| sibling MCP server (`davinci-resolve-mcp`) | In the chat: placing, moving, trimming and deleting clips, changing settings, transitions, markers, the playhead, tracks and bins, importing media, saving the project, switching timelines and pages | Digest and sorting. In the chat: looking at clips, transcripts, stills and timelines, and creating new timelines |
+| Server that comes with Resolve | Reading clips and timelines. New drafts and "Send to Resolve" in the digest and in sorting. In the chat: transcripts, stills, creating timelines, placing and moving clips | Viewing, improving and exporting saved jobs. Talking with the model. Other changes in the chat (the app says that it cannot check the effects, and asks whatever your settings) |
+| Both (also when Resolve is not running) | All reading and changing in Resolve | Viewing, improving and exporting saved jobs. Talking with the model. Settings |
 
-`davinci-resolve-mcp` につないだときは、ツールの名前と引数を、このアプリが知っている内容（0.2）と照合します。違っている編集操作と、このアプリが知らない編集操作は、使えなくします。読むだけの操作は、そのまま使えます。
+When `davinci-resolve-mcp` is connected, the names and arguments of its tools are compared with those the app knows (0.2). Editing tools that differ or that the app does not know cannot be used. Tools that only read can be used as they are.
 
-## 安全のための決まり
+## Rules for safety
 
-- **変更の前にたずねます。** 既定では、プロジェクトを変える操作の前に、対象と、何がどう変わるかを表示します。「設定」→「チャット」で変えられますが、クリップの配置と移動、タイムラインの作成、削除、上書き保存、スクリプトの実行、ほかのクリップが消えるトリムは、どの設定でもたずねます。
-- **配置と移動は、確かめられないときは実行しません。** 許可の後、命令を送る直前にも、置く先と fps を調べ直します。ただし、調べてから Resolve が実行するまでの一瞬に、人が Resolve の画面で同じ場所を変えると、防げません。確認の画面を出している間と、実行中は、Resolve に触れないでください。
-- **既存のタイムラインと素材は変えません**（ダイジェストと素材整理）。画面から削除できるのは、このアプリが作ったタイムラインだけです。
-- **Resolve の「ライブ保存」が有効だと自動保存されます。** このアプリが変更した内容も、変更のたびにプロジェクトへ保存されます。元の状態を残したいときは、先にプロジェクトを複製しておいてください。
-  ライブ保存が無効のときは、残すなら Resolve で保存してください。チャットで頼むと、たずねてから保存します。
-- **失敗したら、続きを実行しません。** 操作が失敗したり、許可されなかったりすると、同時に予定していた残りの操作も止めます。
-- **結果の分からない命令を、送り直しません。** 二重に実行しないよう、「実行済みの可能性があります」と表示して、人が確かめるのを待ちます。
-- **外部へ送りません。** 送り先は、手元か社内のネットワークのサーバーだけです。外のサーバーを指定した場合は、許可のチェックを入れるまで何も送りません。
-- 映像の質や、使えるかどうかの最終判断は、人が行います。
+- **It asks before changes.** By default, before anything that changes the project, it shows the target and what will change and how. You can change this in "Settings" → "Chat", but placing and moving clips, creating timelines, deleting, saving over, running scripts, and trims that remove other clips are asked about in every setting.
+- **Placing and moving is not run if it cannot be checked.** The target and the frame rate are checked again after you agree, right before the command is sent. The app cannot prevent a collision if someone changes the same place in Resolve in the moment between the check and the change. Do not touch Resolve while you are being asked or while a change is running.
+- **Existing timelines and sources are not changed** (digest and sorting). Only timelines this app created can be deleted from its pages.
+- **If "Live Save" is on in Resolve, changes are saved automatically.** That includes every change this app makes to the project. If you want to keep the original state, duplicate the project first.
+  If Live Save is off, save in Resolve to keep the changes. You can also ask for it in the chat; the app asks you and then saves.
+- **After a failure, it does not go on.** If an action fails or is not allowed, the ones planned after it stop too.
+- **A command whose result is unknown is not sent again.** So that nothing is done twice, the app says "This may already have been carried out" and waits for you to check.
+- **Nothing is sent outside.** The app only talks to servers on this computer or in your own network. If you enter an outside server, nothing is sent until you tick the box that allows it.
+- The final judgment of the quality of pictures, and of whether they can be used, is yours.
 
-## 既知の制約
+## Known limits
 
-まだ確かめていないこと
+Not checked yet
 
-- 本物のローカル LLM とつないで動くことは、確かめました。案の良し悪し、判定の正しさ、かかる時間は、いま確かめているところです。
-- macOS には対応する前提で作っていますが、動作はまだ確かめていません。Linux 用の起動ファイルはありません。
-- Resolve との接続が途中で切れたとき、時間切れになったときの動きは、偽のサーバーを使ったテストだけで確かめています。
-- fps をまたぐ移動が止まることは、偽の Resolve だけで確かめています。配置とタイムラインの作成が止まることは、実際の Resolve でも確かめました。
-- 書き起こしは、日本語の番組1本で確かめました。ほかの番組、macOS、NVIDIA 以外の GPU では確かめていません。
-- 静止画のあるプロジェクトは、実際の Resolve で確かめていません。Resolve 21.1.2 は、静止画を取り込んで調べるスクリプトの直後に、1回異常終了しました。原因は分かっていません。
+- It does work with a real local LLM. How good the drafts and verdicts are, and how long they take, is being tried now.
+- The English window and the English instructions were checked with a simulated Resolve and LLM, not yet with a real local LLM. The English texts have not been reviewed by a native speaker yet.
+- The app is meant to work on macOS, but this has not been tried yet. There is no start file for Linux.
+- What happens when the connection to Resolve is lost or times out was checked only in tests with simulated servers.
+- That moves between kinds of frame rates are stopped was checked only with a simulated Resolve. That placing and creating timelines are stopped was also checked with the real one.
+- Transcription was checked with one Japanese program. Other programs, other languages, the automatic detection of the language, macOS and GPUs other than NVIDIA have not been checked.
+- Projects with stills have not been checked with the real Resolve. Resolve 21.1.2 crashed once, right after a script that imported and examined a still. The cause is not known.
 
-できないこと
+Not possible
 
-- ドロップフレームの fps とノンドロップフレームの fps をまたぐ、映像の配置と移動、タイムラインの作成。例外は 25 fps と 50 fps の素材で、ダイジェストと素材整理でだけ、ドロップフレームの fps を選べます。
-  ここでは、fps の数字だけで2つに分けています。29.97 NDF も、ドロップフレームの fps に入ります。
-- 静止画の配置と移動（チャット）、静止画の選択（ダイジェストと素材整理）。
-- 標準のテロップ、ジェネレーター、字幕のトリムと、Text+ の移動（チャット）。
-- 最後に調べてから Resolve が実行するまでの一瞬に、人が Resolve で同じ場所を変えた場合の防止。
-- チャットの会話の保存。
+- Placing and moving video, and creating timelines, between drop-frame rates and non-drop-frame rates. The exception is sources of 25 and 50 fps, for which the digest and sorting allow a drop-frame rate.
+  The two kinds are told apart by the number of the frame rate alone. 29.97 NDF also counts as a drop-frame rate here.
+- Placing and moving stills (chat), and choosing stills (digest and sorting).
+- Trimming built-in titles, generators and subtitles, and moving Text+ (chat).
+- Preventing a collision if someone changes the same place in Resolve in the moment between the last check and the change.
+- Keeping the conversations of the chat.
 
-## データの場所
+## Where the data is
 
-`%USERPROFILE%\.uncheval`（macOS では `~/.uncheval`。「設定」→「そのほか」から開けます）
+`%USERPROFILE%\.uncheval` (`~/.uncheval` on macOS. You can open it from "Settings" → "Other")
 
-| 名前 | 内容 |
+| Name | Contents |
 | --- | --- |
-| `config.json` | 設定。API トークンもここに入ります。画面やログには出しません。 |
-| `jobs` | ダイジェストと素材整理の記録。素材の文字起こしの文と、ファイルの場所を含みます。画面の「消す」で消えます。 |
-| `speech` | 書き起こした文。それを使った作業をすべて消すと、消えます。 |
-| `logs\app.log` | 動作の記録 |
-| `logs\mcp-*.log` | MCP サーバーが出した記録 |
-| `window.json` | ウィンドウの位置と大きさ |
+| `config.json` | Settings, including the API token. The token is never shown in the window or written to the log. |
+| `jobs` | Records of digests and sortings, including the transcripts and the locations of the files. "Delete" in the window deletes them. |
+| `speech` | Transcripts. They are deleted once all the jobs that used them are deleted. |
+| `logs\app.log` | Log of the app |
+| `logs\mcp-*.log` | Logs of the MCP servers |
+| `window.json` | Position and size of the window |
 
-チャットの会話は保存しません。ウィンドウを閉じると消えます。
+Conversations of the chat are not kept. They are gone when you close the window.
 
-## 困ったとき
+## Troubleshooting
 
-| 状況 | すること |
+| What happens | What to do |
 | --- | --- |
-| アプリが開かない | `start_win.bat` を実行します。それでもだめなら `logs\app.log` の最後を見ます。 |
-| Resolve につながらない | 「外部スクリプトに使用」が「ローカル」か、Resolve に確認画面が開いたままになっていないかを見て、「つなぎ直す」を押します。 |
-| チャットで「次の操作を使えません」と出る | 表示された理由を見ます。sibling MCP server（`davinci-resolve-mcp`）を、このアプリのフォルダーと並べて置くか、「設定」→「Resolve との接続」→「サーバーの場所」で指定して、「つなぎ直す」を押します。 |
-| 「実行済みの可能性があります」と出る | Resolve の画面で、その変更がされているかを確かめます。されていなければ、もう一度頼みます。 |
-| 書き起こしの部品が入っていないと出る | ウィンドウを閉じて、`start_win.bat` を実行します。 |
-| トークンが必要と出る | LM Studio の Developer 画面で発行したトークンを、「設定」→「モデル」に貼り付けます。 |
-| モデルが選べない | LM Studio で、モデルを読み込んでサーバーを開始します。 |
-| 作りかけのタイムラインが残っていると出る | 「作りかけを削除」を押します。ボタンがないときは、Resolve のタイムラインの一覧で名前を確かめて、不要なら削除します。 |
-| 途中で止まる、答えが切れる | 文脈の長さを 16,000 トークン以上にして、モデルを読み込み直します。 |
-| 違うプロジェクトのものと出る | 作業は、作ったときのプロジェクトに結び付いています。Resolve でそのプロジェクトを開きます。 |
+| The app does not open | Run `start_win.bat` (`start_mac.command` on macOS). If that does not help, look at the end of `logs\app.log`. |
+| It does not connect to Resolve | Check that "External scripting using" is set to "Local" and that no dialog is open in Resolve, then press "Reconnect". |
+| The chat says "Not available right now" | Look at the reason. Put the sibling MCP server (`davinci-resolve-mcp`) next to the folder of this app, or set its place in "Settings" → "Connection to Resolve" → "Where the servers are", then press "Reconnect". |
+| "This may already have been carried out" | Check in Resolve whether the change was made. If not, ask for it again. |
+| The parts for transcribing are not installed | Close the window and run `start_win.bat` (`start_mac.command` on macOS). |
+| A token is needed | Paste the token issued on the Developer page of LM Studio into "Settings" → "Model". |
+| No model can be chosen | Load a model in LM Studio and start the server. |
+| An unfinished timeline is left | Press "Delete the unfinished one". If there is no button, check the name in the list of timelines in Resolve and delete it if you do not need it. |
+| It stops on the way, or answers are cut off | Set the context length to 16,000 tokens or more and load the model again. |
+| It belongs to another project | A job is tied to the project it was made in. Open that project in Resolve. |
 
-## 開発者向け
+## For developers
 
-画面はビルド不要の ES モジュール、内側は FastAPI、ウィンドウは pywebview（Windows では WebView2）です。画面は外部のファイルを読み込まないので、オフラインで動きます。
+The page is made of ES modules without a build step, the inside is FastAPI, and the window is pywebview (WebView2 on Windows). The page loads no outside files, so it works offline.
 
 ```
 src/uncheval/
-  desktop.py  shortcut.py  security.py   ウィンドウ、ショートカット、このウィンドウだけに許す仕組み
-  app.py  events.py  config.py           画面との窓口、通知、設定
-  llm.py  prompts.py                     モデルとのやり取り、指示文と答えの形
-  mcp_bridge.py  contract.py             MCP サーバーとの接続（死活確認、時間切れ、つなぎ直し）、ツールの名前と引数の照合
-  resolve_api.py  resolve_scripts.py     Resolve の読み書き（付属の MCP サーバー経由）
-  hearing.py  hearing_worker.py          音声の書き起こし（Whisper。別のプロセスで動かします）
-  timecode.py  transcript.py             フレームと時刻の計算、文字起こしの行
-  digest.py  sorting.py  builder.py      長さ合わせ、3段階の判定、タイムラインの作成と照合
-  jobs.py                                ダイジェストと素材整理の進行と記録
-  agent.py  studio_tools.py  tool_policy.py   チャット、ツール、確認が必要な操作の決まり
-  changes.py                             チャットの変更で何が起きるかの予測と、実行後の比較
-  static/                                画面
-tests/                                   偽の Resolve・MCP サーバー・LLM を使うテスト
-assets/icons/                            アイコン一式（この中の .ico と同じものを、static/icon.ico として使います）
+  desktop.py  shortcut.py  security.py   Window, shortcut, and what only this window may do
+  app.py  events.py  config.py           What the page talks to, notifications, settings
+  i18n.py  english.py                    Language, English texts (i18n.js and english.js in static/ likewise)
+  llm.py  prompts.py  prompts_english.py Talking to the model, instructions (Japanese, English) and forms of answers
+  mcp_bridge.py  contract.py             MCP servers (health, timeouts, reconnecting), check of tool names and arguments
+  resolve_api.py  resolve_scripts.py     Reading and writing Resolve (through the server that comes with it)
+  hearing.py  hearing_worker.py          Transcription (Whisper, in a process of its own)
+  timecode.py  transcript.py             Frames and times, lines of the transcript
+  digest.py  sorting.py  builder.py      Fitting the length, the three verdicts, creating and checking timelines
+  jobs.py                                Course and records of digests and sortings
+  agent.py  studio_tools.py  tool_policy.py   Chat, tools, rules for what has to be asked
+  changes.py                             What a change in the chat will do, and what it did
+  static/                                Page
+tests/                                   Tests with a simulated Resolve, MCP servers and LLM
+assets/icons/                            Icons (the .ico in it is the same as static/icon.ico)
 ```
 
-テスト（Resolve も LM Studio も使いません）
+Tests (they use neither Resolve nor LM Studio)
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -t .
 ```
 
-sibling MCP server（`davinci-resolve-mcp`）が並べて置かれていないときは、そのコードと比べるテストを省略します。別の場所にあるときは、環境変数 `DAVINCI_RESOLVE_MCP_SRC` に、その `src` フォルダーを指定します。
+If the sibling MCP server (`davinci-resolve-mcp`) is not next to this folder, the tests that compare with its code are skipped. If it is somewhere else, set the environment variable `DAVINCI_RESOLVE_MCP_SRC` to its `src` folder.
 
-ウィンドウを出さずに動かす（表示されたアドレスをブラウザで開きます。画面の確認用）
+### Languages
+
+Texts are written in Japanese in the code, and the Japanese text is the key to the English one. Write `tr("{0} 件", n)` in Python and `` t`${n} 件` `` in the page, and add the English to `english.py` and `static/english.js`. `tests/test_language.py` tells you what is missing.
+
+If the same Japanese needs a different English in another place, add `##` and a mark to the key. What follows `##` is never shown.
+
+Roles and reasons ("導入", "言い直し" and so on) are stored as the Japanese words in every language, and translated where they are shown. This way, earlier records can still be read after the language is changed.
+
+### Looking at the page only
+
+This runs the app without its window. Open the address it prints in a browser.
 
 ```powershell
 .\.venv\Scripts\python.exe -m uncheval --serve 0
 ```
 
-環境変数 `UNCHEVAL_HOME` にフォルダーを指定すると、設定と記録の場所を変えられます。試験のときに使ってください。
+Set the environment variable `UNCHEVAL_HOME` to a folder to keep the settings and records somewhere else, for trying things out.
 
-## ライセンス
+## License
 
-UnCheval は MIT ライセンスです。[LICENSE](LICENSE) を見てください。
+UnCheval is released under the MIT License. See [LICENSE](LICENSE).
 
-次の部品とモデルは、このリポジトリに含めていません。準備のときに、それぞれの配布元からダウンロードします。ライセンスは、それぞれのものに従います。
+The following parts and models are not included in this repository. They are downloaded from their own distributors during the setup, and their own licenses apply.
 
-| 部品とモデル | 用途 | ライセンス |
+| Part or model | Used for | License |
 |---|---|---|
-| [Whisper large-v3](https://github.com/openai/whisper)（OpenAI） | 書き起こしのモデル | MIT（[Hugging Face の配布ページ](https://huggingface.co/openai/whisper-large-v3)では Apache 2.0） |
-| [faster-whisper-large-v3](https://huggingface.co/Systran/faster-whisper-large-v3)（Systran） | 上のモデルを変換したもの。アプリはこれを使います | MIT |
-| faster-whisper、CTranslate2、ONNX Runtime | 書き起こし | MIT |
-| PyAV | 音声の読み取り | BSD 3-Clause。Windows 版の配布物は、FFmpeg（LGPL）、x264 と x265（GPL）などを含みます |
-| NVIDIA cuBLAS、cuDNN、NVRTC | GPU での計算（Windows） | NVIDIA の使用許諾契約。オープンソースではありません |
-| pywebview、FastAPI、Uvicorn、HTTPX、MCP Python SDK、Pydantic、jsonschema | ウィンドウ、画面、通信 | MIT または BSD 3-Clause |
+| [Whisper large-v3](https://github.com/openai/whisper) (OpenAI) | Model for transcription | MIT (Apache 2.0 on its [Hugging Face page](https://huggingface.co/openai/whisper-large-v3)) |
+| [faster-whisper-large-v3](https://huggingface.co/Systran/faster-whisper-large-v3) (Systran) | The model above, converted. The app uses this one | MIT |
+| faster-whisper, CTranslate2, ONNX Runtime | Transcription | MIT |
+| PyAV | Reading audio | BSD 3-Clause. The Windows package includes FFmpeg (LGPL), x264 and x265 (GPL), among others |
+| NVIDIA cuBLAS, cuDNN, NVRTC | Computing on the GPU (Windows) | NVIDIA license agreements. Not open source |
+| pywebview, FastAPI, Uvicorn, HTTPX, MCP Python SDK, Pydantic, jsonschema | Window, page, communication | MIT or BSD 3-Clause |
 
-ほかの部品は `uv.lock` にあります。ライセンスの文書は、多くの部品で `.venv\Lib\site-packages` の中の、名前が `.dist-info` で終わるフォルダーに入っています。
+The other parts are listed in `uv.lock`. For many of them, the license text is in the folders in `.venv\Lib\site-packages` whose names end in `.dist-info`.
 
-UnCheval を配布するときも、部品は含めません。初めて起動するときに、それぞれの公式の配布元からダウンロードします。
+When UnCheval is distributed, the parts are not included either. They are downloaded from their official distributors at the first start.
 
-`.venv` ごと人に渡すと、部品を再配布することになります。NVIDIA の部品と、PyAV に含まれる FFmpeg、x264、x265 の条件を、先に確かめてください。
+If you pass on the folder together with `.venv`, you are redistributing the parts. First check the terms of the NVIDIA parts and of FFmpeg, x264 and x265 in PyAV.

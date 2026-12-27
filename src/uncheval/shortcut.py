@@ -12,6 +12,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .i18n import tr
+
 NAME = "UnCheval"
 APP_ID = "UnCheval.Window"
 _SHELL_LINK = "00021401-0000-0000-C000-000000000046"
@@ -65,7 +67,7 @@ def create(folder: Path) -> Path:
     link.call(20, text(str(Path(sys.executable).with_name("pythonw.exe"))))  # SetPath
     link.call(11, text("-m uncheval"))  # SetArguments
     link.call(9, text(str(folder.resolve())))  # SetWorkingDirectory
-    link.call(7, text("DaVinci Resolve の編集をローカル LLM と進める"))  # SetDescription
+    link.call(7, text(tr("DaVinci Resolve の編集をローカル LLM と進める")))  # SetDescription
     link.call(17, text(str(Path(__file__).parent / "static" / "icon.ico")), number(0))  # SetIconLocation
     store = link.other(_IPROPERTY_STORE)
     app_id = _Key(_Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), 5)

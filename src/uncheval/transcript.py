@@ -13,6 +13,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from .i18n import tr
 from .resolve_api import Clip
 from .timecode import seconds_to_frames
 
@@ -26,8 +27,32 @@ MAX_SILENCE_SECONDS = 10.0
 #: rose from 20 to 68 percent. Beginnings come early as well, but moving them would cut into more voices than it helps.
 LATE_END_SECONDS = 0.15
 
-_SENTENCE_END = re.compile(r"[。！？!?]$|\.$")
+_SENTENCE_END = re.compile(r"[。！？!?.।؟۔][\"'”’»)]*$")
+#: The point of "Mr." or "J." ends no sentence.
+_ABBREVIATION = re.compile(r"\b(?:Mr|Mrs|Ms|Dr|Prof|St|Jr|Sr|vs|[A-HJ-Z])\.$")
 _SOFT_END = re.compile(r"[、,，]$|(?:です|ます|した|ません|ですね|ますね|けど|から|ので)$")
+#: A long passage without a comma is best cut before one of these.
+_JOINTS = frozenset("and but so because which that when while if or where who then".split())
+
+
+def _ends_sentence(word: str) -> bool:
+    return bool(_SENTENCE_END.search(word)) and not _ABBREVIATION.search(word)
+
+
+def is_wide(text: str) -> bool:
+    """Written mostly in characters that say as much as a syllable or a word each (Japanese, Chinese, Korean)."""
+    return sum(1 for c in text if ord(c) > 0x2E7F) > len(text) * 0.3
+
+
+def short(text: str, letters: int) -> str:
+    """The beginning of a text: so many letters of Japanese, or as much in a language with an alphabet, in whole words."""
+    if is_wide(text):
+        return text[:letters]
+    most = letters * 5 // 2
+    if len(text) <= most:
+        return text
+    space = text.rfind(" ", most * 2 // 3, most + 1)
+    return text[: space if space > 0 else most]
 
 
 @dataclass
@@ -88,7 +113,7 @@ def build_lines(clip: Clip, segments: list[Any]) -> list[Line]:
             if (
                 word.start - previous.end >= seconds(BREAK_GAP_SECONDS)
                 or (word.segment != last_segment and length >= seconds(MIN_LINE_SECONDS))
-                or (_SENTENCE_END.search(previous.text.strip()) and length >= seconds(MIN_LINE_SECONDS))
+                or (_ends_sentence(previous.text.strip()) and length >= seconds(MIN_LINE_SECONDS))
             ):
                 drafts.append(current)
                 current = _Draft()
@@ -120,11 +145,11 @@ def words_around(lines: list[Line], frame: int) -> str:
     spoken = [line for line in lines if line.kind == "speech"]
     now = next((line for line in spoken if line.start <= frame < line.end), None)
     if now:
-        return f"（この時の語り: {now.text[:60]}）"
+        return tr("（この時の語り: {0}）", short(now.text, 60))
     before = next((line for line in reversed(spoken) if line.end <= frame), None)
     after = next((line for line in spoken if line.start > frame), None)
-    hints = [f"{when}の語り: {line.text[:60]}" for when, line in (("直前", before), ("直後", after)) if line]
-    return f"（{'　'.join(hints)}）" if hints else ""
+    hints = [tr("{0}の語り: {1}", when, short(line.text, 60)) for when, line in ((tr("直前"), before), (tr("直後"), after)) if line]
+    return tr("（{0}）", '　'.join(hints)) if hints else ""
 
 
 def longest_silences(lines: list[Line], limit: int, clip: Clip) -> list[Line]:
@@ -169,7 +194,7 @@ def _split_long(draft: _Draft, limit: int, clip: Clip) -> list[_Draft]:
         left, right = draft.words[i - 1], draft.words[i]
         pause = max(0, right.start - left.end) / second
         ending = left.text.strip()
-        bonus = 1.2 if _SENTENCE_END.search(ending) else 0.6 if _SOFT_END.search(ending) else 0.0
+        bonus = 1.2 if _ends_sentence(ending) else 0.6 if _SOFT_END.search(ending) else 0.4 if right.text.strip().lower() in _JOINTS else 0.0
         return min(pause, 1.0) * 2 + bonus - abs(right.start - middle) / span * 1.5
 
     at = max(range(1, len(draft.words)), key=quality)
@@ -183,7 +208,7 @@ def _without_overlap(lines: list[Line]) -> list[Line]:
     for line in sorted(lines, key=lambda x: (x.start, x.end)):
         if out and line.start < out[-1].end:
             if line.start <= out[-1].start or line.end <= out[-1].end:
-                out[-1].text += line.text
+                out[-1].text += line.text if is_wide(line.text) else f" {line.text}"
                 out[-1].end = max(out[-1].end, line.end)
                 continue
             out[-1].end = line.start
@@ -234,6 +259,14 @@ def normalized(text: str) -> str:
     return "".join(c for c in text if c.isalnum())
 
 
+def _goes_in_circles(text: str, plain: str, wide: bool) -> bool:
+    """An alphabet has few letters, so a long sentence always repeats them: there the words are counted."""
+    if wide:
+        return len(plain) >= 8 and len(set(plain)) / len(plain) < 0.3
+    words = [w for w in map(normalized, text.split()) if w]
+    return (len(words) >= 5 and len(set(words)) / len(words) < 0.35) or any(len(w) >= 12 and len(set(w)) / len(w) < 0.25 for w in words)
+
+
 def _mark_unreliable(lines: list[Line], clip: Clip) -> None:
     """Speech recognition errors have a recognisable shape. They must not steer decisions."""
     speech = [line for line in lines if line.kind == "speech"]
@@ -242,15 +275,15 @@ def _mark_unreliable(lines: list[Line], clip: Clip) -> None:
         text = line.text.strip()
         plain = normalized(text)
         seconds = max((line.end - line.start) / float(clip.rate.exact), 0.04)
-        japanese = sum(1 for c in plain if ord(c) > 0x2E7F) > len(plain) * 0.3
+        wide = is_wide(plain)
         neighbours = [normalized(s.text) for s in speech[max(0, i - 3) : i + 4]]
         if not plain:
             line.unreliable = "記号だけ"
-        elif len(plain) >= 8 and len(set(plain)) / len(plain) < 0.3:
+        elif _goes_in_circles(text, plain, wide):
             line.unreliable = "同じ文字の連続"
         elif len(plain) >= 4 and counts[plain] >= 3 and neighbours.count(plain) >= 3:
             line.unreliable = "同じ文の繰り返し"
-        elif len(plain) >= 8 and len(plain) / seconds > (15 if japanese else 32):
+        elif len(plain) >= 8 and len(plain) / seconds > (15 if wide else 32):
             line.unreliable = "速すぎる発話"
 
 
@@ -292,9 +325,9 @@ def line_for_model(line: Line, clip: Clip) -> str:
     seconds = (line.end - line.start) / float(clip.rate.exact)
     notes = []
     if line.unreliable:
-        notes.append("聞き取り不確か")
+        notes.append(tr("聞き取り不確か"))
     if line.similar_to:
-        notes.append(f"{line.similar_to}と似る")
-    note = f"［{'・'.join(notes)}］" if notes else ""
-    text = "（発話なし）" if line.kind == "silence" else line.text[:160]
-    return f"{line.n}|{clock(line.start, clip)}|{seconds:.1f}秒|{text}{note}"
+        notes.append(tr("{0}と似る", line.similar_to))
+    note = tr("［{0}］", tr("・").join(notes)) if notes else ""
+    text = tr("（発話なし）") if line.kind == "silence" else short(line.text, 160)
+    return tr("{0}|{1}|{2:.1f}秒|{3}{4}", line.n, clock(line.start, clip), seconds, text, note)

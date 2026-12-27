@@ -19,6 +19,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from .i18n import LANGUAGES, tr
+
 _SECRET_NAME = re.compile(r"key|token|secret|passw", re.IGNORECASE)
 
 
@@ -83,8 +85,8 @@ def find_neighbour() -> Program:
     if python.is_file():
         return Program(str(python), ["-m", "davinci_resolve_mcp"])
     if folder.is_dir():
-        return Program(missing=f"sibling MCP server（{NEIGHBOUR}）は、まだ使えるようになっていません（.venv がありません）。")
-    return Program(missing=f"sibling MCP server（{NEIGHBOUR}）がありません。このアプリのフォルダーと並べて置いてください。")
+        return Program(missing=tr("sibling MCP server（{0}）は、まだ使えるようになっていません（.venv がありません）。", NEIGHBOUR))
+    return Program(missing=tr("sibling MCP server（{0}）がありません。このアプリのフォルダーと並べて置いてください。", NEIGHBOUR))
 
 
 def detect_official_mcp_command() -> str:
@@ -100,6 +102,9 @@ PROMPT_LENGTH = 2000
 class AppConfig(BaseModel):
     # Unknown keys are kept, so that another version of the app does not lose its settings.
     model_config = ConfigDict(extra="allow", validate_assignment=True)
+
+    #: Of the window, and of what the model is told and asked for.
+    language: Literal["en", "ja"] = "en"
 
     llm_base_url: str = "http://localhost:1234/v1"
     llm_api_key: str = ""
@@ -145,7 +150,7 @@ class AppConfig(BaseModel):
         """Resolve's own server, which runs scripts."""
         if command := self.official_mcp_command.strip() or detect_official_mcp_command():
             return Program(command, self.official_mcp_args)
-        return Program(missing="DaVinci Resolve 21.1 以降に付属する MCP サーバーが見つかりません。ダイジェスト作成と素材整理には、これが必要です。")
+        return Program(missing=tr("DaVinci Resolve 21.1 以降に付属する MCP サーバーが見つかりません。ダイジェスト作成と素材整理には、これが必要です。"))
 
     def tools_program(self) -> Program:
         """The tool server of the chat."""
@@ -188,6 +193,18 @@ class LoadedConfig:
     problems: list[str] = field(default_factory=list)
 
 
+def language_of_settings() -> str:
+    """English for a new user. Settings from before there was a choice belong to somebody who reads Japanese."""
+    try:
+        text = config_file().read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return "en"
+    except (OSError, ValueError):
+        return "ja"
+    found = re.search(r'"language"\s*:\s*"(\w+)"', text)  # also in a file that is damaged elsewhere
+    return found[1] if found and found[1] in LANGUAGES else "ja"
+
+
 def load_config() -> LoadedConfig:
     """Read the settings. Invalid entries fall back one by one, and the file is left alone."""
     path = config_file()
@@ -196,14 +213,16 @@ def load_config() -> LoadedConfig:
     try:
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
         if not isinstance(raw, dict):
-            raise ValueError("設定がオブジェクトではありません")
+            raise ValueError(tr("設定がオブジェクトではありません"))
     except (OSError, ValueError) as exc:
         kept = _keep_copy(path, "broken")
         return LoadedConfig(
-            AppConfig(),
-            [f"設定ファイルを読めなかったため、既定値で起動しました（{exc}）。元のファイルは {kept} に残しています。"],
+            AppConfig(language=language_of_settings()),
+            [tr("設定ファイルを読めなかったため、既定値で起動しました（{0}）。元のファイルは {1} に残しています。", exc, kept)],
         )
 
+    if raw.get("language") not in list(LANGUAGES):
+        raw["language"] = language_of_settings()
     problems: list[str] = []
     while True:
         try:
@@ -213,8 +232,8 @@ def load_config() -> LoadedConfig:
             if not bad:
                 raise
             for key in sorted(bad):
-                shown = "（非表示）" if _SECRET_NAME.search(key) else repr(raw.get(key))[:60]
-                problems.append(f"設定「{key}」の値 {shown} は使えないため、この項目だけ既定値にしました。")
+                shown = tr("（非表示）") if _SECRET_NAME.search(key) else repr(raw.get(key))[:60]
+                problems.append(tr("設定「{0}」の値 {1} は使えないため、この項目だけ既定値にしました。", key, shown))
                 raw.pop(key, None)
 
 
@@ -262,7 +281,7 @@ def patched(cfg: AppConfig, patch: dict[str, Any]) -> AppConfig:
     """A copy of the settings with only the given entries changed. Raises ValueError."""
     unknown = sorted(set(patch) - set(AppConfig.model_fields))
     if unknown:
-        raise ValueError(f"変更できない設定です: {', '.join(unknown)}")
+        raise ValueError(tr("変更できない設定です: {0}", ', '.join(unknown)))
     data = {**cfg.model_dump(), **patch}
     if "mcp_env" in patch:  # masked values mean "unchanged"
         env = patch["mcp_env"] or {}
@@ -278,19 +297,19 @@ def patched(cfg: AppConfig, patch: dict[str, Any]) -> AppConfig:
     try:
         return AppConfig(**data)
     except ValidationError as exc:
-        details = "、".join(f"{e['loc'][0] if e['loc'] else '?'}（{e['msg']}）" for e in exc.errors())
-        raise ValueError(f"設定の値が正しくありません: {details}") from exc
+        details = tr("、").join(tr("{0}（{1}）", e['loc'][0] if e['loc'] else '?', e['msg']) for e in exc.errors())
+        raise ValueError(tr("設定の値が正しくありません: {0}", details)) from exc
 
 
 def normalize_base_url(url: str) -> str:
     """Accept what people paste: with or without scheme, trailing slash, or full endpoint."""
     text = url.strip().rstrip("/")
     if not text:
-        raise ValueError("LLM の接続先が空です")
+        raise ValueError(tr("LLM の接続先が空です"))
     if "://" not in text:
         text = f"http://{text}"
     parts = urlsplit(text)
     if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise ValueError(f"LLM の接続先が正しくありません: {url}")
+        raise ValueError(tr("LLM の接続先が正しくありません: {0}", url))
     text = re.sub(r"/(chat/completions|completions|models)$", "", text)
     return text if urlsplit(text).path else f"{text}/v1"

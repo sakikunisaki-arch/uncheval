@@ -21,6 +21,9 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from uncheval.english import ENGLISH
+from uncheval.prompts import ROLES, SPOKEN_REASONS, STAGES
+
 BIG_MODEL = {"key": "huge-model-235b", "display_name": "Huge Model 235B", "size_bytes": 142_000_000_000, "max_context_length": 131072}
 
 
@@ -122,6 +125,15 @@ def _rows(text: str, columns: int) -> list[list[str]]:
 
 
 def answer_by_rule(payload: dict[str, Any]) -> dict[str, Any]:
+    """Asked in English, it writes the words of the schema in English."""
+    reply = _answer(payload)
+    if '"Opening"' in str(payload.get("response_format")).replace("'", '"') or '"Keep"' in str(payload.get("response_format")).replace("'", '"'):
+        for word in (*ROLES, *STAGES, *SPOKEN_REASONS):
+            reply["text"] = re.sub(rf'("(?:role|stage|reason)": )"{word}"', rf'\1"{ENGLISH[word]}"', reply["text"])
+    return reply
+
+
+def _answer(payload: dict[str, Any]) -> dict[str, Any]:
     system = str(payload["messages"][0]["content"])
     last = payload["messages"][-1]["content"]
     shape = json.dumps((payload.get("response_format") or {}).get("json_schema", {}).get("schema", {}).get("properties", {}))
@@ -133,7 +145,7 @@ def answer_by_rule(payload: dict[str, Any]) -> dict[str, Any]:
     if '"note"' in shape:
         return _json({"note": f"灯台の話の一部。{len(last.splitlines())} 行。"}, "この範囲の話をまとめます。")
     if '"picks"' in shape:
-        plan = dict(re.findall(r"^(\d+)\. [^:]+: (.+?)(?:（画: .*）)?$", last, re.M))
+        plan = dict(re.findall(r"^(\d+)\. [^:]+: (.+?)(?:（画: .*）| \(picture: .*\))?$", last, re.M))
         numbers = {tells: int(n) for n, tells in plan.items()}
         picks = [{"from": int(n), "to": int(n), "role": role, "score": score, "reason": reason, "part": numbers.get(reason, 0)} for n, _, _, text in _rows(last, 4) for part, role, score, reason in HIGHLIGHTS if part in text]
         return _json({"picks": picks}, "それぞれの行を、単独で意味が通るか、番組の主題に触れているかで比べています。")
@@ -145,7 +157,7 @@ def answer_by_rule(payload: dict[str, Any]) -> dict[str, Any]:
             if row and role not in ("話題",) or (row and len(seen) < 6):
                 seen.add(part)
                 order.append({"c": int(row[0]), "role": role, "why": reason})
-        picture = next((r for r in rows if "語りなし" in r[5] and int(r[4]) >= 3), None)
+        picture = next((r for r in rows if re.search("語りなし|no speech", r[5]) and int(r[4]) >= 3), None)
         if picture:
             order.insert(2, {"c": int(picture[0]), "role": "画", "why": "語りの後に間を作る"})
         if not order:  # nothing is known of what is said: the best pictures, the strongest one last
@@ -155,7 +167,7 @@ def answer_by_rule(payload: dict[str, Any]) -> dict[str, Any]:
     if '"pictures"' in shape:
         return _json({"pictures": _judge_pictures(last)}, "静止画を1枚ずつ見ています。")
     if '"items"' in shape:
-        return _json({"items": _sort(_rows(last.split("判定する行", 1)[-1], 4))}, "言い直しの組と、待機している部分を探しています。")
+        return _json({"items": _sort(_rows(re.split("判定する行|Lines to judge", last, maxsplit=1)[-1], 4))}, "言い直しの組と、待機している部分を探しています。")
     return _chat(payload["messages"], system)
 
 
@@ -182,13 +194,13 @@ def _sort(rows: list[list[str]]) -> list[dict[str, Any]]:
     out = []
     for number, _, length, text in rows:
         n, seconds = int(number), float(re.sub(r"[^\d.]", "", length) or 0)
-        twin = re.search(r"(\d+)と似る", text)
-        if "発話なし" in text:
+        twin = re.search(r"(\d+)と似る|similar to (\d+)", text)
+        if re.search("発話なし|no speech", text):
             item = {"stage": "外す候補", "reason": "無音・待機", "confidence": 84, "why": "前後とも段取りの会話で、待機と分かる"} if seconds >= 6 else {"stage": "要確認", "reason": "なし", "confidence": 50, "why": "間として効くかもしれない"}
         elif any(word in text for word in STAGING):
             item = {"stage": "外す候補", "reason": "段取り・雑談", "confidence": 92, "why": "撮影の段取りの会話"}
         elif twin and ("すみません" in text or "でも、最初のお客さん" in text):
-            item = {"stage": "外す候補", "reason": "言い直し", "confidence": 88, "why": f"{twin.group(1)} 行目で言い直している", "same_as": int(twin.group(1))}
+            item = {"stage": "外す候補", "reason": "言い直し", "confidence": 88, "why": f"{twin.group(1) or twin.group(2)} 行目で言い直している", "same_as": int(twin.group(1) or twin.group(2))}
         elif len(text) < 8:
             item = {"stage": "要確認", "reason": "なし", "confidence": 55, "why": "短い相づち。間として使えるかも"}
         else:

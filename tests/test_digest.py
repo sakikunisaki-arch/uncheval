@@ -22,7 +22,7 @@ def material(count=40, seed=1, rate=25):
 class PicksTest(unittest.TestCase):
     def test_answers_are_checked_against_the_lines(self):
         lines, c = material()
-        answer = {"picks": [{"from": 3, "to": 2, "role": "導入", "score": 9, "reason": "x" * 200}, {"from": 500, "to": 501}, {"from": "a"}, "junk", {"from": 7, "to": 7}]}
+        answer = {"picks": [{"from": 3, "to": 2, "role": "導入", "score": 9, "reason": "あ" * 200}, {"from": 500, "to": 501}, {"from": "a"}, "junk", {"from": 7, "to": 7}]}
         picks = read_picks(answer, lines, 1, 10, c, 1)
         self.assertEqual([(p.line_from, p.line_to, p.score, len(p.reason)) for p in picks], [(2, 3, 5, 60)])
 

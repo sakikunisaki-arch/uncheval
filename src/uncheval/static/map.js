@@ -3,6 +3,7 @@
 // sides, so the result visibly gets shorter.
 
 import { h, s, show } from "./dom.js";
+import { t } from "./i18n.js";
 import { clock, countAt, length, tc } from "./time.js";
 
 const TOP = 20; // ruler
@@ -26,7 +27,7 @@ export function createMap({ heads, onpick, onseek, describe }) {
   const svg = s("svg", { class: "map-svg", height: HEIGHT });
   const tip = h("div", { class: "map-tip", hidden: true });
   const stage = h("div", { class: "map-stage" }, svg, tip);
-  const el = h("section", { class: "map panel", "aria-label": "素材との対応" }, h("div", { class: "map-heads" }, heads), stage);
+  const el = h("section", { class: "map panel", "aria-label": t("素材との対応") }, h("div", { class: "map-heads" }, heads), stage);
   let model = null;
   let width = 0;
 

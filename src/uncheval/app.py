@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -23,11 +23,12 @@ from .agent import Agent, ChatError
 from .config import AppConfig, data_dir, load_config, patched, save_config
 from .contract import unfit
 from .events import EventHub
-from .hearing import Hearing
+from .hearing import SPEECH, Hearing
+from .i18n import LANGUAGES, language, set_language, tr
 from .jobs import JobError, Jobs
 from .llm import LLMClient, LLMError
 from .mcp_bridge import MCPConnection, ScriptFailure
-from .prompts import BUILT_IN
+from .prompts import built_in
 from .resolve_api import ResolveApi
 from .security import LocalWindowOnly
 
@@ -54,6 +55,7 @@ class Studio:
         loaded = load_config()
         self.config: AppConfig = loaded.config
         self.problems = loaded.problems
+        set_language(self.config.language)
         self.hub = EventHub()
         self.save_dialog: SaveDialog | None = None
         self._gate = asyncio.Lock()
@@ -109,6 +111,7 @@ class Studio:
 
     async def set_config(self, new: AppConfig) -> None:
         old, self.config = self.config, new
+        set_language(new.language)
         save_config(new)
         connection = ("mcp_command", "mcp_args", "mcp_env", "official_mcp_command", "official_mcp_args")
         if any(getattr(old, k) != getattr(new, k) for k in connection):
@@ -133,7 +136,7 @@ class Studio:
         return out
 
     def config_view(self) -> dict[str, Any]:
-        return {"config": self.config.public_dict(), "problems": self.problems, "servers": SERVERS, "folder": str(data_dir())}
+        return {"config": self.config.public_dict(), "problems": self.problems, "servers": SERVERS, "languages": LANGUAGES, "speech_languages": SPEECH, "folder": str(data_dir())}
 
     def state(self) -> dict[str, Any]:
         return {
@@ -245,18 +248,20 @@ def create_app(token: str) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def invalid(_: Request, exc: RequestValidationError) -> JSONResponse:
-        return JSONResponse({"ok": False, "error": "送られた内容が正しくありません。", "detail": [e["msg"] for e in exc.errors()[:3]]}, status_code=422)
+        return JSONResponse({"ok": False, "error": tr("送られた内容が正しくありません。"), "detail": [e["msg"] for e in exc.errors()[:3]]}, status_code=422)
 
     @app.exception_handler(Exception)
     async def unexpected(_: Request, exc: Exception) -> JSONResponse:
         log.exception("request failed", exc_info=exc)
-        return JSONResponse({"ok": False, "error": f"予期しないエラーです（{type(exc).__name__}）。ログに記録しました。"}, status_code=500)
+        return JSONResponse({"ok": False, "error": tr("予期しないエラーです（{0}）。ログに記録しました。", type(exc).__name__)}, status_code=500)
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     @app.get("/")
-    async def index() -> FileResponse:
-        return FileResponse(STATIC / "index.html")
+    async def index() -> HTMLResponse:
+        """The page reads its language from its first tag (i18n.js), so that it is there before anything is shown."""
+        text = (STATIC / "index.html").read_text(encoding="utf-8")
+        return HTMLResponse(text.replace('<html lang="en">', f'<html lang="{language()}">'))
 
     @app.get("/api/state")
     async def state() -> dict[str, Any]:
@@ -294,7 +299,7 @@ def create_app(token: str) -> FastAPI:
 
     @app.get("/api/prompts")
     async def built_in_prompts() -> dict[str, Any]:
-        return {kind: [{"title": title, "text": text} for title, text in rows] for kind, rows in BUILT_IN.items()}
+        return {kind: [{"title": title, "text": text} for title, text in rows] for kind, rows in built_in().items()}
 
     @app.get("/api/tools")
     async def tools() -> dict[str, Any]:

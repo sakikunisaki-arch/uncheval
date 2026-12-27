@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from . import resolve_scripts as scripts
+from .i18n import tr
 from .mcp_bridge import ScriptFailure
 from .resolve_api import Clip, ResolveApi, describe_timeline, stand_in_name
 from .timecode import Format, frames_to_tc, length_label, tc_to_frames
@@ -96,8 +97,7 @@ def refusal(clip: Clip, fmt: Format) -> str:
     if clip.runs_in(fmt.rate):
         return ""
     return (
-        f"{clip.rate.label} fps の素材から、{fmt.rate.label} fps のタイムラインは作成できません。Resolve が素材の違う場所を置いたり、応答しなくなったりする組み合わせです。"
-        f"{clip.usual_rates} fps から選んでください。"
+        tr("{0} fps の素材から、{1} fps のタイムラインは作成できません。Resolve が素材の違う場所を置いたり、応答しなくなったりする組み合わせです。{2} fps から選んでください。", clip.rate.label, fmt.rate.label, clip.usual_rates)
     )
 
 
@@ -105,66 +105,66 @@ def preview(cuts: list[Any], clip: Clip, fmt: Format, options: Options, existing
     """What a build would change and what it leaves alone, before anything happens."""
     errors, warnings = [], []
     if not cuts:
-        errors.append("配置するカットがありません。")
+        errors.append(tr("配置するカットがありません。"))
     if not options.name.strip():
-        errors.append("タイムラインの名前を入力してください。")
+        errors.append(tr("タイムラインの名前を入力してください。"))
     elif options.name in existing:
-        errors.append(f"「{options.name}」という名前のタイムラインが、すでにあります。")
+        errors.append(tr("「{0}」という名前のタイムラインが、すでにあります。", options.name))
     try:
         tc_to_frames(options.start_tc, fmt.rate, fmt.drop)
     except ValueError as exc:
         errors.append(str(exc))
         return {"errors": errors, "warnings": warnings, "changes": [], "keeps": []}
     if any(c.start < 0 or c.end > clip.frames or c.end <= c.start for c in cuts):
-        errors.append("素材の範囲を外れたカットがあります。")
+        errors.append(tr("素材の範囲を外れたカットがあります。"))
     if reason := refusal(clip, fmt):
         errors.append(reason)
 
     source = clip.format
     if source is None:
-        warnings.append("映像のない素材です。")
+        warnings.append(tr("映像のない素材です。"))
     else:
         if fmt.rate != clip.rate and not reason:
-            warnings.append(f"素材は {clip.rate.label} fps、タイムラインは {fmt.rate.label} fps です。動きが不自然になることがあります。端数の出るカットは、前後のコマが混ざらないよう1フレームほど短くします。")
+            warnings.append(tr("素材は {0} fps、タイムラインは {1} fps です。動きが不自然になることがあります。端数の出るカットは、前後のコマが混ざらないよう1フレームほど短くします。", clip.rate.label, fmt.rate.label))
         if source.interlaced != fmt.interlaced:
-            words = ("インターレース", "プログレッシブ")
-            warnings.append(f"素材は{words[not source.interlaced]}、タイムラインは{words[not fmt.interlaced]}です。")
+            words = (tr("インターレース"), tr("プログレッシブ"))
+            warnings.append(tr("素材は{0}、タイムラインは{1}です。", words[not source.interlaced], words[not fmt.interlaced]))
         if (source.width, source.height) != (fmt.width, fmt.height):
-            change = "縮小" if source.width >= fmt.width and source.height >= fmt.height else "拡大"
+            change = tr("縮小") if source.width >= fmt.width and source.height >= fmt.height else tr("拡大")
             if (source.width > source.height) != (fmt.width > fmt.height):
-                change = "上下または左右に余白を付けて"
-            warnings.append(f"素材 {source.width}×{source.height} を、{fmt.width}×{fmt.height} に{change}表示します。")
+                change = tr("上下または左右に余白を付けて")
+            warnings.append(tr("素材 {0}×{1} を、{2}×{3} に{4}表示します。", source.width, source.height, fmt.width, fmt.height, change))
 
     tracks, merge = audio_plan(clip, options.audio)
     placed = lay_out(cuts, clip, fmt, options.start_tc) if cuts else []
     total = sum(p.counts for p in placed) // (2 if fmt.interlaced else 1)
     fade = options.crossfade_frames
     changes = [
-        {"label": "新しいタイムライン", "value": options.name},
-        {"label": "設定", "value": f"{fmt.label}、開始 {frames_to_tc(tc_to_frames(options.start_tc, fmt.rate, fmt.drop), fmt.rate, fmt.drop)}"},
-        {"label": "映像", "value": f"V1 に {len(cuts)} カット、合計 {length_label(total, fmt.rate)}"},
+        {"label": tr("新しいタイムライン"), "value": options.name},
+        {"label": tr("設定"), "value": tr("{0}、開始 {1}", fmt.label, frames_to_tc(tc_to_frames(options.start_tc, fmt.rate, fmt.drop), fmt.rate, fmt.drop))},
+        {"label": tr("映像"), "value": tr("V1 に {0} カット、合計 {1}", len(cuts), length_label(total, fmt.rate))},
     ]
     if tracks:
-        sound = "CH1・2 をステレオ1本にまとめる" if merge else f"素材のまま（{'、'.join(TRACKS.get(t, t) for t in tracks)}）"
-        changes.append({"label": "音声", "value": sound})
+        sound = tr("CH1・2 をステレオ1本にまとめる") if merge else tr("素材のまま（{0}）", tr("、").join(tr(TRACKS.get(t, t)) for t in tracks))
+        changes.append({"label": tr("音声"), "value": sound})
         if fade and len(cuts) > 1:
-            changes.append({"label": "音のつなぎ", "value": f"編集点ごとに {fade} フレームのクロスフェード"})
+            changes.append({"label": tr("音のつなぎ"), "value": tr("編集点ごとに {0} フレームのクロスフェード", fade)})
             half = math.ceil(fade * clip.rate.exact / fmt.rate.exact / 2)
             short = [i for i, (a, b) in enumerate(zip(cuts, cuts[1:], strict=False), 1) if a.end + half > clip.frames or b.start < half]
             if short:
-                warnings.append(f"素材の端に近いため、クロスフェードを付けられないつなぎがあります（{'、'.join(map(str, short))} 番目の後）。")
+                warnings.append(tr("素材の端に近いため、クロスフェードを付けられないつなぎがあります（{0} 番目の後）。", tr("、").join(map(str, short))))
         if options.fade_out_frames > 0 and placed:
             out = min(options.fade_out_frames, placed[-1].counts // (2 if fmt.interlaced else 1))
-            changes.append({"label": "末尾", "value": f"音声を {out} フレームでフェードアウト"})
+            changes.append({"label": tr("末尾"), "value": tr("音声を {0} フレームでフェードアウト", out)})
     if options.marks:
         off = sum(1 for m in options.marks if m.get("disable"))
-        dropped = f"外す候補 {off} か所は無効クリップにして、" if off else ""
-        changes.append({"label": "目印", "value": f"段階ごとに色分けし、{dropped}理由をマーカーに書く"})
-    changes.append({"label": "保存", "value": "ライブ保存が有効だと自動保存されます。無効のときは、残すなら Resolve で保存してください"})
+        dropped = tr("外す候補 {0} か所は無効クリップにして、", off) if off else ""
+        changes.append({"label": tr("目印"), "value": tr("段階ごとに色分けし、{0}理由をマーカーに書く", dropped)})
+    changes.append({"label": tr("保存"), "value": tr("ライブ保存が有効だと自動保存されます。無効のときは、残すなら Resolve で保存してください")})
     keeps = [
-        f"既存のタイムライン {len(existing)} 本",
-        "素材のクリップとファイル",
-        "プロジェクトの設定（作成中に Resolve が変えた値は元に戻します。そのために、空のタイムラインを仮に作って、すぐ消すことがあります）",
+        tr("既存のタイムライン {0} 本", len(existing)),
+        tr("素材のクリップとファイル"),
+        tr("プロジェクトの設定（作成中に Resolve が変えた値は元に戻します。そのために、空のタイムラインを仮に作って、すぐ消すことがあります）"),
     ]
     return {"errors": errors, "warnings": warnings, "changes": changes, "keeps": keeps}
 
@@ -178,7 +178,7 @@ async def build(
     when this app does not live to see the end.
     """
     if api.writing.locked():
-        progress("ほかの変更が終わるのを待っています")
+        progress(tr("ほかの変更が終わるのを待っています"))
     async with api.writing:
         return await _build(api, project_id, clip, cuts, fmt, options, progress, created)
 
@@ -188,21 +188,21 @@ async def _build(
 ) -> dict[str, Any]:
     if reason := refusal(clip, fmt):
         raise BuildError(reason)
-    progress("いまの状態を記録しています")
+    progress(tr("いまの状態を記録しています"))
     before = await api.snapshot(project_id)
     tracks, merge = audio_plan(clip, options.audio)
 
-    progress("空のタイムラインを作成しています")
+    progress(tr("空のタイムラインを作成しています"))
     try:
         made = await api.create_timeline(project_id, options.name, fmt, options.start_tc, tracks)
     except ScriptFailure as exc:
         if not exc.uncertain:
             raise BuildError(str(exc)) from exc
-        progress("作成されたかどうかを確かめています")
+        progress(tr("作成されたかどうかを確かめています"))
         left, sure = await _left_over(api, project_id, options.name, before)
         if not sure:
-            raise BuildError(f"{exc}\nタイムラインの一覧に「{options.name}」で始まる名前のものが作られていないか、確認してください。", uncertain=True) from exc
-        raise BuildError(f"{exc.reason}{'空のタイムラインを作った所で止まっています。' if left else 'タイムラインは作成されていません。'}", left) from exc
+            raise BuildError(tr("{0}\nタイムラインの一覧に「{1}」で始まる名前のものが作られていないか、確認してください。", exc, options.name), uncertain=True) from exc
+        raise BuildError(f"{exc.reason}{tr('空のタイムラインを作った所で止まっています。') if left else tr('タイムラインは作成されていません。')}", left) from exc
     timeline = {"id": made["id"], "name": made["name"]}
     created(timeline)
     own = {"project_id": project_id, "timeline_id": made["id"], "name": made["name"]}
@@ -211,8 +211,8 @@ async def _build(
         wrong = _format_differences(fmt, actual)
         if wrong:
             gone = (await api.write(scripts.DISCARD, **own, back_to=before.get("current")))["deleted"]
-            end = "作りかけのタイムラインは削除しました。" if gone else "作りかけのタイムラインを削除できませんでした。"
-            raise BuildError(f"Resolve が指定と違う設定で作成したため、中止しました（{'、'.join(wrong)}）。{end}", None if gone else timeline)
+            end = tr("作りかけのタイムラインは削除しました。") if gone else tr("作りかけのタイムラインを削除できませんでした。")
+            raise BuildError(tr("Resolve が指定と違う設定で作成したため、中止しました（{0}）。{1}", tr("、").join(wrong), end), None if gone else timeline)
 
         placed = lay_out(cuts, clip, fmt, options.start_tc)
         shift = round(made["start"]) - (placed[0].record if placed else 0)
@@ -225,7 +225,7 @@ async def _build(
         extra = 0
         rows: list[Any] = []
         for i in range(0, len(cuts), BATCH):
-            progress(f"カットを配置しています（{min(i + BATCH, len(cuts))} / {len(cuts)}）")
+            progress(tr("カットを配置しています（{0} / {1}）", min(i + BATCH, len(cuts)), len(cuts)))
             rows = await _fill(api, own, clip, cuts, placed, i, extra, mixed)
             if i == 0 and same_rate:
                 # Read back how Resolve counts the out point, instead of assuming it.
@@ -240,7 +240,7 @@ async def _build(
 
         sound: dict[str, Any] = {}
         if tracks:
-            progress("音をつないでいます")
+            progress(tr("音をつないでいます"))
             sound = await api.write(
                 scripts.BUILD_AUDIO,
                 **own,
@@ -250,7 +250,7 @@ async def _build(
             )
         marks: dict[str, list[int]] = {}  # what: [wanted, done]
         if options.marks:
-            progress("色とマーカーを付けています")
+            progress(tr("色とマーカーを付けています"))
             wishes = [{**m, "start": p.record} for m, p in zip(options.marks, placed, strict=True)]
             for m, p in zip(wishes, placed, strict=True):
                 if m.get("marker"):
@@ -259,11 +259,11 @@ async def _build(
                 part = await api.write(scripts.BUILD_MARK, **own, marks=wishes[i : i + BATCH])
                 marks = {k: [a + b for a, b in zip(marks.get(k, [0, 0]), v, strict=True)] for k, v in part.items()}
 
-        progress("作成したタイムラインを測って確かめています")
+        progress(tr("作成したタイムラインを測って確かめています"))
         report = await measure(api, project_id, made["id"], clip, cuts, placed, fmt, before=before)
         report["checks"] += _sound_checks(sound, tracks, merge, options)
         if options.marks:
-            for key, label, unit_word in (("disabled", "外す候補の無効化", "クリップ"), ("markers", "マーカー", "個"), ("coloured", "色分け", "クリップ")):
+            for key, label, unit_word in (("disabled", tr("外す候補の無効化"), tr("クリップ")), ("markers", tr("マーカー"), tr("個")), ("coloured", tr("色分け"), tr("クリップ"))):
                 wanted, done = marks[key]
                 report["checks"].append(_check(label, f"{wanted} {unit_word}", f"{done} {unit_word}", wanted == done))
         report["ok"] = all(c["ok"] for c in report["checks"]) and all(c["ok"] for c in report["cuts"])
@@ -281,7 +281,7 @@ async def _fill(
     ]
     answer = await api.write(scripts.BUILD_FILL, **own, cuts=batch, first=at == 0, mixed=mixed)
     if not answer["rows"]:
-        raise ScriptFailure("クリップを配置できませんでした。素材がオフラインになっていないか確認してください。")
+        raise ScriptFailure(tr("クリップを配置できませんでした。素材がオフラインになっていないか確認してください。"))
     return answer["rows"]
 
 
@@ -327,7 +327,7 @@ def _check(label: str, expected: str, actual: str, ok: bool) -> dict[str, Any]:
 
 def _format_differences(wanted: Format, actual: Format | None) -> list[str]:
     if actual is None:
-        return ["設定を読み取れません"]
+        return [tr("設定を読み取れません")]
     out = []
     if actual.rate != wanted.rate or actual.interlaced != wanted.interlaced or actual.drop != wanted.drop:
         out.append(f"{wanted.scan_label}{' DF' if wanted.drop else ''} → {actual.scan_label}{' DF' if actual.drop else ''}")
@@ -342,40 +342,40 @@ async def measure(
     """Compare the timeline in Resolve with the plan, number by number."""
     actual = await api.timeline_items(project_id, timeline_id, fades=True)
     video = sorted((r for r in actual["items"].get("video1", {}).get("rows", []) if r["type"] == "video"), key=lambda r: r["start"])
-    unit, count = (2, "フィールド") if fmt.interlaced else (1, "フレーム")
+    unit, count = (2, tr("フィールド##unit")) if fmt.interlaced else (1, tr("フレーム##unit"))
     # Between two frame rates a cut may lose a frame at each end (BUILD_FILL).
     slack = 0 if fmt.rate == clip.rate else (2 * math.ceil(fmt.rate.exact / clip.rate.exact) + 1) * unit
-    about = "約 " if slack else ""
+    about = tr("約 ") if slack else ""
     found = Format.from_dict(actual["format"]) if actual["format"] else None
     differences = _format_differences(fmt, found)
     checks = [
-        _check("設定", fmt.label, found.label if found else "不明", not differences),
-        _check("カット数", str(len(cuts)), str(len(video)), len(cuts) == len(video)),
+        _check(tr("設定"), fmt.label, found.label if found else tr("不明"), not differences),
+        _check(tr("カット数"), str(len(cuts)), str(len(video)), len(cuts) == len(video)),
     ]
     shown = _shown(clip, fmt, video)
     rows = []
     for i, (cut, place) in enumerate(zip(cuts, placed, strict=True)):
         row: dict[str, Any] = {"n": i + 1, "expected_in": place.tc_in, "expected_source": clip.tc(cut.start), "expected_length": about + length_label(place.counts // unit, fmt.rate)}
         if i >= len(video):
-            rows.append({**row, "ok": False, "problem": "配置されていません"})
+            rows.append({**row, "ok": False, "problem": tr("配置されていません")})
             continue
         item = video[i]
         problems = []
         if round(item["start"]) != place.record:
-            problems.append(f"開始位置が {round(item['start']) - place.record:+d} {count}")
+            problems.append(tr("開始位置が {0:+d} {1}", round(item['start']) - place.record, count))
         if abs(round(item["end"] - item["start"]) - place.counts) > slack:
-            problems.append(f"長さが {round(item['end'] - item['start']) - place.counts:+d} {count}")
+            problems.append(tr("長さが {0:+d} {1}", round(item['end'] - item['start']) - place.counts, count))
         at, last, sure = shown[i]
         if at is None:
-            problems.append("素材の使用位置を読めません")
+            problems.append(tr("素材の使用位置を読めません"))
         elif not sure:
-            problems.append("素材の使用位置を確かめられません（Resolve が返す値どうしが合いません）")
+            problems.append(tr("素材の使用位置を確かめられません（Resolve が返す値どうしが合いません）"))
         elif not 0 <= at - cut.start <= (1 if slack else 0):
-            problems.append(f"素材の使用位置が {at - cut.start:+d} フレーム違います")
+            problems.append(tr("素材の使用位置が {0:+d} フレーム違います", at - cut.start))
         elif last >= cut.end:
-            problems.append(f"素材を {last - cut.end + 1} フレーム長く使っています")
+            problems.append(tr("素材を {0} フレーム長く使っています", last - cut.end + 1))
         if item.get("clip_id") != clip.id:
-            problems.append("別の素材が置かれています")
+            problems.append(tr("別の素材が置かれています"))
         rows.append(
             {
                 **row,
@@ -383,15 +383,15 @@ async def measure(
                 "actual_source": clip.tc(at) if at is not None else "—",
                 "actual_length": length_label(round(item["end"] - item["start"]) // unit, fmt.rate),
                 "ok": not problems,
-                "problem": "、".join(problems),
+                "problem": tr("、").join(problems),
             }
         )
     gaps = sum(1 for a, b in zip(video, video[1:], strict=False) if round(a["end"]) != round(b["start"]))
-    checks.append(_check("すき間・重なり", "なし", "なし" if not gaps else f"{gaps} か所", gaps == 0))
+    checks.append(_check(tr("すき間・重なり"), tr("なし"), tr("なし") if not gaps else tr("{0} か所", gaps), gaps == 0))
     if placed and video:
         want = sum(p.counts for p in placed)
         have = round(video[-1]["end"] - video[0]["start"])
-        checks.append(_check("全体の長さ", about + length_label(want // unit, fmt.rate), length_label(have // unit, fmt.rate), abs(want - have) <= slack * len(placed)))
+        checks.append(_check(tr("全体の長さ"), about + length_label(want // unit, fmt.rate), length_label(have // unit, fmt.rate), abs(want - have) <= slack * len(placed)))
     if before is not None:
         checks += _untouched(before, await api.snapshot(project_id), timeline_id)
     return {"checks": checks, "cuts": rows, "audio": _audio_summary(actual["items"])}
@@ -455,22 +455,22 @@ def _untouched(before: dict[str, Any], after: dict[str, Any], own: str) -> list[
     old, new = before["timelines"], {k: v for k, v in after["timelines"].items() if k != own}
     changed = [old[k][0] for k in old if new.get(k) != old[k]]
     extra = [v[0] for k, v in new.items() if k not in old]
-    settings = [f"{_SETTINGS.get(k, k)} {v or 'なし'} → {after['settings'].get(k) or 'なし'}" for k, v in sorted(before["settings"].items()) if after["settings"].get(k) != v]
-    more = f"、ほか {len(settings) - 6} 件" if len(settings) > 6 else ""
+    settings = [f"{tr(_SETTINGS.get(k, k))} {v or tr('なし')} → {after['settings'].get(k) or tr('なし')}" for k, v in sorted(before["settings"].items()) if after["settings"].get(k) != v]
+    more = tr("、ほか {0} 件", len(settings) - 6) if len(settings) > 6 else ""
     return [
-        _check("既存のタイムライン", f"{len(old)} 本とも変化なし", "変化なし" if not changed and not extra else f"変化あり: {'、'.join(changed + extra)}", not changed and not extra),
-        _check("プロジェクト設定", "変化なし", "変化なし" if not settings else f"変化あり: {'、'.join(settings[:6])}{more}", not settings),
+        _check(tr("既存のタイムライン"), tr("{0} 本とも変化なし", len(old)), tr("変化なし") if not changed and not extra else tr("変化あり: {0}", tr("、").join(changed + extra)), not changed and not extra),
+        _check(tr("プロジェクト設定"), tr("変化なし"), tr("変化なし") if not settings else tr("変化あり: {0}{1}", tr("、").join(settings[:6]), more), not settings),
     ]
 
 
 def _sound_checks(sound: dict[str, Any], tracks: list[str], merge: bool, options: Options) -> list[dict[str, Any]]:
     out = []
     if merge:
-        out.append(_check("ステレオ化", "全カット", "全カット" if sound.get("merged") else "一部できていません", bool(sound.get("merged"))))
+        out.append(_check(tr("ステレオ化"), tr("全カット"), tr("全カット") if sound.get("merged") else tr("一部できていません"), bool(sound.get("merged"))))
     if tracks and sound.get("joins"):
-        out.append(_check("クロスフェード", f"{sound['joins']} か所", f"{sound['crossfades']} か所", sound["joins"] == sound["crossfades"]))
+        out.append(_check(tr("クロスフェード"), tr("{0} か所", sound['joins']), tr("{0} か所", sound['crossfades']), sound["joins"] == sound["crossfades"]))
     if tracks and options.fade_out_frames > 0:
-        out.append(_check("末尾のフェードアウト", "あり", "あり" if sound.get("fade_out") else "なし", bool(sound.get("fade_out"))))
+        out.append(_check(tr("末尾のフェードアウト"), tr("あり"), tr("あり") if sound.get("fade_out") else tr("なし##no"), bool(sound.get("fade_out"))))
     return out
 
 

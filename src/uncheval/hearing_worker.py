@@ -147,7 +147,7 @@ def free_on_card():
         return 0
 
 
-def write_down(samples, model, device):
+def write_down(samples, model, device, speech):
     """The settings of the comparison of 2026-12-27, but each passage stands alone.
 
     With the words before it as a hint, the same programme came out differently each time (16.9 to 19.1
@@ -156,12 +156,14 @@ def write_down(samples, model, device):
     from faster_whisper import WhisperModel
 
     whisper = WhisperModel(model, device=device, compute_type="float16" if device == "cuda" else "int8", cpu_threads=THREADS)
-    segments, _ = whisper.transcribe(samples, language="ja", word_timestamps=True, vad_filter=True, condition_on_previous_text=False)
+    # Unknown: the first half minute with speech decides, or up to four of them while Whisper is not sure.
+    language = None if speech == "auto" else speech
+    segments, info = whisper.transcribe(samples, language=language, language_detection_segments=4, word_timestamps=True, vad_filter=True, condition_on_previous_text=False)
     out = []
     for s in segments:
         out.append([float(s.start), float(s.end), s.text, [[float(w.start), float(w.end), w.word] for w in s.words or []]])
         say(at=float(s.end), of=len(samples) / RATE)
-    return out
+    return {"speech": info.language, "segments": out}
 
 
 def work(ask):
@@ -173,11 +175,11 @@ def work(ask):
         try:
             if sys.platform == "win32":
                 find_card_libraries()
-            return say(seconds=seconds, segments=write_down(samples, ask["model"], "cuda"))
+            return say(seconds=seconds, **write_down(samples, ask["model"], "cuda", ask["speech"]))
         except Exception as exc:
             print(f"the graphics card cannot be used: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
     say(device="CPU")
-    say(seconds=seconds, segments=write_down(samples, ask["model"], "cpu"))
+    say(seconds=seconds, **write_down(samples, ask["model"], "cpu", ask["speech"]))
 
 
 def wait_for_the_end_of(pid):

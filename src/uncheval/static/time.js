@@ -1,5 +1,7 @@
 // Timecodes and lengths. A timecode has colons, a length is written as in scripts: 1'02"13.
 
+import { t } from "./i18n.js";
+
 const two = (n) => String(n).padStart(2, "0");
 
 /** Seconds of the day as 01:02:03, for rulers. */
@@ -45,5 +47,5 @@ export function when(seconds) {
 
 export function duration(seconds) {
   const n = Math.round(seconds);
-  return n < 60 ? `${n}秒` : `${Math.floor(n / 60)}分${n % 60 ? `${n % 60}秒` : ""}`;
+  return n < 60 ? t`${n}秒` : t`${Math.floor(n / 60)}分${n % 60 ? t`${n % 60}秒` : ""}`;
 }
