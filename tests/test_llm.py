@@ -77,7 +77,7 @@ class ErrorsTest(LLMCase):
             (500, "oops", "server"),
         ]
         for status, body, code in cases:
-            await self.assertFails(code, self.client(FakeLLM([{"status": status, "body": body}])).chat(ASK))
+            await self.assertFails(code, self.client(FakeLLM([{"status": status, "body": body}] * 2)).chat(ASK))
 
     async def test_nobody_listens(self):
         cfg = AppConfig(llm_base_url="http://127.0.0.1:9/v1")
@@ -88,7 +88,7 @@ class AnswerTest(LLMCase):
     async def test_thinking_text_and_calls(self):
         reply = {"thinking": "考えます。", "text": "確認します。", "calls": [("a", {"x": 1}), ("b", {"y": "い"})]}
         seen = []
-        got = await self.client(FakeLLM([reply])).chat(ASK, on_delta=lambda kind, piece: seen.append(kind))
+        got = await self.client(FakeLLM([reply])).chat(ASK, on_delta=lambda kind, *_: seen.append(kind))
         self.assertEqual((got.thinking, got.text, got.finish), ("考えます。", "確認します。", "tool_calls"))
         self.assertEqual([(c.name, json.loads(c.arguments)) for c in got.tool_calls], [("a", {"x": 1}), ("b", {"y": "い"})])
         self.assertEqual(set(seen), {"thinking", "text"})
@@ -111,6 +111,38 @@ class AnswerTest(LLMCase):
         client = self.client(fake)
         self.assertEqual([await client.ask_json("s", "u", SCHEMA) for _ in range(2)], [{"x": 3}, {"x": 4}])
         self.assertEqual(["response_format" in r for r in fake.requests], [True, False, False])
+
+    async def test_tokens_are_counted_and_the_count_of_the_server_corrects_it(self):
+        """The stand-in sends 6 characters at a time: 10 pieces, which its count makes 25 tokens."""
+        client = self.client(FakeLLM([{"thinking": "考" * 30, "text": "答" * 30, "tokens": 25}] * 2))
+        first, second = [], []
+        got = await client.chat(ASK, on_delta=lambda kind, piece, tokens: first.append(tokens))
+        await client.chat(ASK, on_delta=lambda kind, piece, tokens: second.append(tokens))
+        self.assertEqual((got.tokens, first[0], first[-1], second[-1]), (25, 1, 10, 25))
+        self.assertEqual(second, sorted(second))
+
+    async def test_an_answer_in_one_piece_is_more_than_one_token(self):
+        def whole(request):
+            if request.url.path.endswith("/chat/completions"):
+                return httpx.Response(200, json={"choices": [{"message": {"content": "あ" * 100}, "finish_reason": "stop"}]})
+            return httpx.Response(200, json={"data": [{"id": "one"}]} if request.url.path == "/v1/models" else {})
+
+        seen = []
+        await LLMClient(lambda: AppConfig(llm_base_url="http://localhost:1234/v1", llm_model="one"), httpx.MockTransport(whole)).chat(ASK, on_delta=lambda *a: seen.append(a[2]))
+        self.assertGreater(seen[-1], 50)
+
+    async def test_servers_that_do_not_count_tokens(self):
+        for error in ("Unknown field: stream_options", "Bad Request"):
+            fake = FakeLLM([{"status": 400, "body": {"error": error}}, '{"x": 3}', '{"x": 4}'])
+            client = self.client(fake)
+            self.assertEqual([await client.ask_json("s", "u", SCHEMA) for _ in range(2)], [{"x": 3}, {"x": 4}])
+            self.assertEqual([("stream_options" in r, "response_format" in r) for r in fake.requests], [(True, True), (False, True), (False, True)])
+
+    async def test_a_server_that_refuses_everything_is_not_asked_for_ever(self):
+        fake = FakeLLM([{"status": 400, "body": {"error": "Bad Request"}}] * 9)
+        client = self.client(fake)
+        await self.assertFails("bad_request", client.chat(ASK, schema=SCHEMA))
+        self.assertEqual((len(fake.requests), client._refused), (3, set()))
 
     async def test_stopping_reaches_the_server_at_once(self):
         fake = FakeLLM([{"text": "あ" * 6000}], delay=0.02)

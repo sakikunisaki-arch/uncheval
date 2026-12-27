@@ -335,7 +335,7 @@ class Agent:
                     waiting[kind] = ""
             last[0] = time.monotonic()
 
-        def on_delta(kind: str, piece: str) -> None:
+        def on_delta(kind: str, piece: str, _tokens: int) -> None:
             waiting[kind] += piece
             if time.monotonic() - last[0] > FLUSH_SECONDS:
                 flush()

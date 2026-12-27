@@ -71,9 +71,9 @@ class FakeLLM:
             reply = {"text": reply}
         if reply.get("status"):
             return JSONResponse(reply["body"], status_code=reply["status"])
-        return StreamingResponse(self._stream(reply), media_type="text/event-stream")
+        return StreamingResponse(self._stream(reply, bool((payload.get("stream_options") or {}).get("include_usage"))), media_type="text/event-stream")
 
-    async def _stream(self, reply: dict[str, Any]):
+    async def _stream(self, reply: dict[str, Any], usage: bool):
         def event(delta: dict[str, Any], finish: str | None = None) -> str:
             return f"data: {json.dumps({'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]}, ensure_ascii=False)}\n\n"
 
@@ -91,6 +91,8 @@ class FakeLLM:
                 for i in range(0, len(raw), 20):
                     yield event({"tool_calls": [{"index": n, "function": {"arguments": raw[i : i + 20]}}]})
             yield event({}, reply.get("finish") or ("tool_calls" if reply.get("calls") else "stop"))
+            if usage and reply.get("tokens"):  # comes last, without any choice
+                yield f"data: {json.dumps({'choices': [], 'usage': {'prompt_tokens': 9, 'completion_tokens': reply['tokens']}})}\n\n"
             yield "data: [DONE]\n\n"
         except (asyncio.CancelledError, GeneratorExit):
             self.aborted += 1

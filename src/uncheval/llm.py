@@ -23,7 +23,8 @@ MIN_ANSWER_TOKENS = 512
 #: Upper limit for one answer, thinking included. Stops a model that runs in circles.
 MAX_ANSWER_TOKENS = 16384
 
-Delta = Callable[[str, str], None]  # kind ("thinking" / "text"), piece
+#: kind ("thinking" / "text"), piece, and about how many tokens the answer has so far
+Delta = Callable[[str, str, int], None]
 
 
 class LLMError(Exception):
@@ -64,6 +65,7 @@ class Reply:
     tool_calls: list[ToolCall] = field(default_factory=list)
     finish: str = ""
     limit: int = 0  # tokens this answer was allowed to have
+    tokens: int = 0  # as the server counted them, 0 when it does not say
 
     @property
     def cut_off(self) -> bool:
@@ -82,6 +84,11 @@ def estimate_tokens(value: Any) -> int:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     wide = sum(1 for c in text if ord(c) > 0x2E7F)
     return int(wide * 0.95 + (len(text) - wide) * 0.32) + 4
+
+
+def _tokens_of(piece: str) -> int:
+    """Servers send an answer token by token. Only a longer piece holds several."""
+    return min(1, len(piece)) if len(piece) <= 24 else estimate_tokens(piece)
 
 
 def message_tokens(messages: list[dict[str, Any]]) -> int:
@@ -109,7 +116,10 @@ class LLMClient:
         self._models: list[ModelInfo] = []
         self._models_for = ""
         self._models_at = 0.0
-        self._no_schema: set[str] = set()
+        #: What a model or its server refused, as (model, name of the option).
+        self._refused: set[tuple[str, str]] = set()
+        #: Tokens by the count of the server for each one counted here, by model.
+        self._scale: dict[str, float] = {}
 
     # -- server and model information --------------------------------------------------------
 
@@ -256,18 +266,25 @@ class LLMClient:
         }
         if tools:
             payload["tools"] = tools
-        if schema and model.id not in self._no_schema:
+        if (model.id, "stream_options") not in self._refused:
+            payload["stream_options"] = {"include_usage": True}
+        if schema and (model.id, "response_format") not in self._refused:
             payload["response_format"] = {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": schema}}
         async with self.lock:
-            try:
-                return await self._stream(payload, on_delta)
-            except LLMError as exc:
-                if "response_format" not in payload or exc.code != "bad_request":
-                    raise
-            # This model or server cannot enforce a schema. The prompt asks for JSON as well.
-            self._no_schema.add(model.id)
-            payload.pop("response_format")
-            return await self._stream(payload, on_delta)
+            left_out: set[tuple[str, str]] = set()
+            while True:
+                try:
+                    reply = await self._stream(payload, on_delta)
+                    self._refused |= left_out  # only now is it known that this was the reason
+                    return reply
+                except LLMError as exc:
+                    # Neither is needed: tokens can be estimated, and the prompt asks for JSON as well.
+                    extra = [name for name in ("stream_options", "response_format") if name in payload]
+                    if exc.code != "bad_request" or not extra:
+                        raise
+                    name = next((n for n in extra if n in str(exc)), extra[0])
+                left_out.add((model.id, name))
+                payload.pop(name)
 
     async def _stream(self, payload: dict[str, Any], on_delta: Delta | None) -> Reply:
         cfg = self._config()
@@ -275,6 +292,7 @@ class LLMClient:
         reply = Reply(limit=payload["max_tokens"])
         calls: dict[int, ToolCall] = {}
         split = ThinkSplitter()
+        counted, scale = 0, self._scale.get(payload["model"], 1.0)
 
         def emit(kind: str, piece: str) -> None:
             if not piece:
@@ -284,7 +302,7 @@ class LLMClient:
             else:
                 reply.text += piece
             if on_delta:
-                on_delta(kind, piece)
+                on_delta(kind, piece, round(counted * scale))
 
         timeout = httpx.Timeout(cfg.llm_first_token_timeout, connect=5, write=60, pool=5)
         try:
@@ -295,16 +313,21 @@ class LLMClient:
                 async for chunk in _chunks(answer):
                     if chunk.get("error"):
                         raise _status_error(int(_code(chunk["error"]) or 500), json.dumps(chunk["error"], ensure_ascii=False), base)
+                    reply.tokens = (chunk.get("usage") or {}).get("completion_tokens") or reply.tokens
                     for choice in chunk.get("choices") or []:
                         delta = choice.get("delta") or choice.get("message") or {}
-                        emit("thinking", delta.get("reasoning_content") or delta.get("reasoning") or "")
-                        for kind, piece in split.feed(delta.get("content") or ""):
+                        thought, said = delta.get("reasoning_content") or delta.get("reasoning") or "", delta.get("content") or ""
+                        counted += _tokens_of(thought) + _tokens_of(said)
+                        emit("thinking", thought)
+                        for kind, piece in split.feed(said):
                             emit(kind, piece)
                         for i, part in enumerate(delta.get("tool_calls") or []):
                             _merge_call(calls, part, i)
                         reply.finish = choice.get("finish_reason") or reply.finish
         except httpx.HTTPError as exc:
             raise _connection_error(exc, base) from exc
+        if reply.tokens and counted and not calls:  # calls are not counted here, but the server does
+            self._scale[payload["model"]] = reply.tokens / counted
         for kind, piece in split.flush():
             emit(kind, piece)
         if split.late_close is not None:  # "</think>" without "<think>": the start was in the prompt template

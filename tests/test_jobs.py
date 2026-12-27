@@ -55,7 +55,7 @@ class DigestTest(StudioCase):
             await self.finished_job("digest")
         shown = " / ".join(filter(None, told))
         self.assertTrue(shown.isascii(), shown)
-        for words in (r"Waiting for the model", r"Thinking \([\d,]+ chars\)", r"Writing the answer \([\d,]+ chars\)", r"Extracting stills"):
+        for words in (r"Waiting for the model", r"Thinking \(~[\d,]+ tokens\)", r"Writing the answer \(~[\d,]+ tokens\)", r"Extracting stills"):
             self.assertRegex(shown, words)
 
     async def test_the_model_sees_only_parts_that_fit(self):

@@ -470,14 +470,14 @@ class Jobs:
     async def _ask(self, job: dict[str, Any], label: str, done: int, total: int, system: str, user: Any, schema: dict[str, Any]) -> Any:
         """One question to the model, with a sign of life while it thinks."""
         self._step(job, label, done, total, "Waiting for the model")
-        seen = {"thinking": 0, "text": 0, "at": 0.0}
+        writing, shown_at = False, 0.0
 
-        def on_delta(kind: str, piece: str) -> None:
-            seen[kind] += len(piece)
-            if time.monotonic() - seen["at"] > 0.4:
-                seen["at"] = time.monotonic()
-                state = "Writing the answer" if seen["text"] else "Thinking"
-                self._step(job, label, done, total, f"{state} ({int(seen['thinking'] + seen['text']):,} chars)")
+        def on_delta(kind: str, _piece: str, tokens: int) -> None:
+            nonlocal writing, shown_at
+            writing = writing or kind == "text"
+            if time.monotonic() - shown_at > 0.4:
+                shown_at = time.monotonic()
+                self._step(job, label, done, total, f"{'Writing the answer' if writing else 'Thinking'} (~{tokens:,} tokens)")
 
         return await self.llm.ask_json(system, user, schema, on_delta=on_delta)
 
