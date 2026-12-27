@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from uncheval import prompts
 from uncheval import resolve_scripts as scripts
 from uncheval.jobs import JobError, Jobs, JobStore
 from uncheval.mcp_bridge import ToolResult
@@ -558,6 +559,57 @@ class SortingTest(StudioCase):
         view = await self.finished_job("sort", INTERVIEW, by_hand=True)
         view = self.jobs.decide(view["id"], [(1, 4)], "drop")
         self.assertEqual([(b["stage"], b["line_from"]) for b in view["blocks"]], [("drop", 1), ("check", 5)])
+
+
+class OwnPromptTest(StudioCase):
+    """What the user wrote in the settings, on top of the instructions that the app has."""
+
+    def systems(self) -> list[str]:
+        return [r["messages"][0]["content"] for r in self.fake.requests]
+
+    async def test_every_question_of_a_job_has_it(self):
+        for kind, name, words, others in (("digest", PROGRAMME, "余韻のある画を必ず入れる", "笑い声は残す"), ("sort", INTERVIEW, "笑い声は残す", "余韻のある画を必ず入れる")):
+            self.studio()
+            self.config.digest_prompt, self.config.sorting_prompt, self.config.system_prompt = " 余韻のある画を必ず入れる\n", "笑い声は残す", "報告は短く"
+            view = await self.finished_job(kind, name)
+            self.assertIsNone(view["error"])
+            systems = self.systems()
+            self.assertGreater(len(systems), 1)
+            self.assertTrue(all(s.endswith(f":\n{words}") for s in systems), kind)
+            self.assertTrue(any(s.startswith(prompts.PICTURES) for s in systems), "also when it looks at pictures")
+            self.assertFalse(any(others in s or "報告は短く" in s for s in systems), kind)
+            self.assertNotIn("own_prompt", view)
+
+    async def test_without_it_nothing_is_added(self):
+        self.studio()
+        self.config.digest_prompt = " \n "
+        await self.finished_job("digest")
+        self.assertIn(prompts.DIGEST_OUTLINE, self.systems())
+        self.assertIn(prompts.DIGEST_COMPOSE, self.systems())
+
+    async def test_a_change_counts_from_the_next_run_on(self):
+        def meddling(payload):
+            self.config.digest_prompt = "後から書いた"
+            return answer_by_rule(payload)
+
+        self.studio([meddling])
+        self.config.digest_prompt = "初めに書いた"
+        view = await self.finished_job("digest")
+        self.assertTrue(all("初めに書いた" in s and "後から書いた" not in s for s in self.systems()))
+        self.fake.requests.clear()
+        self.jobs.start(view["id"])
+        await self.jobs._tasks[view["id"]]
+        self.assertTrue(self.systems() and all("後から書いた" in s and "初めに書いた" not in s for s in self.systems()))
+
+    async def test_a_long_one_leaves_less_room_for_the_transcript(self):
+        self.studio(vision=False, context=4000)
+        await self.finished_job("digest")
+        before = len(self.fake.requests)
+        self.studio(vision=False, context=4000)
+        self.config.digest_prompt = "余韻のある画を必ず入れる。" * 150
+        view = await self.finished_job("digest")
+        self.assertIsNone(view["error"])
+        self.assertGreater(len(self.fake.requests), before)
 
 
 class UndoTest(StudioCase):

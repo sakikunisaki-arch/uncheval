@@ -27,6 +27,7 @@ from .hearing import Hearing
 from .jobs import JobError, Jobs
 from .llm import LLMClient, LLMError
 from .mcp_bridge import MCPConnection, ScriptFailure
+from .prompts import BUILT_IN
 from .resolve_api import ResolveApi
 from .security import LocalWindowOnly
 
@@ -63,7 +64,7 @@ class Studio:
         self.api.on_news = lambda: self.hub.publish("resolve", state=self.api.pulse, error=self.api.pulse_error)
         self.hearing = Hearing()
         self.agent = Agent(lambda: self.config, self.llm, self.primary, self.api, self.hub, self.hearing)
-        self.jobs = Jobs(self.api, self.llm, self.hub, self.hearing)
+        self.jobs = Jobs(self.api, self.llm, self.hub, self.hearing, config=lambda: self.config)
 
     def _connections(self) -> tuple[MCPConnection, MCPConnection]:
         """Resolve's own server (scripts) and the tool server of the chat. They may be the same, and each may be missing."""
@@ -290,6 +291,10 @@ def create_app(token: str) -> FastAPI:
         s = studio()
         await s.set_config(patched(s.config, body.changes))
         return {"ok": True, **s.config_view()}
+
+    @app.get("/api/prompts")
+    async def built_in_prompts() -> dict[str, Any]:
+        return {kind: [{"title": title, "text": text} for title, text in rows] for kind, rows in BUILT_IN.items()}
 
     @app.get("/api/tools")
     async def tools() -> dict[str, Any]:

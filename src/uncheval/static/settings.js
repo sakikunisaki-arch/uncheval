@@ -3,7 +3,7 @@
 import { ask, button, check, doing, field, folded, h, notice, options, redraw, show, toast } from "./dom.js";
 import { api, app, checkModel, emit, get, listen, post } from "./store.js";
 
-const SECTIONS = [["model", "モデル"], ["resolve", "Resolve との接続"], ["chat", "チャット"], ["other", "そのほか"]];
+const SECTIONS = [["model", "モデル"], ["resolve", "Resolve との接続"], ["chat", "チャット"], ["other", "そのほか"], ["prompt", "システムプロンプト"]];
 const RISKS = [["read", "読むだけ"], ["view", "表示を変える"], ["edit", "タイムラインを変える"], ["danger", "元に戻しにくい"]];
 
 export async function saveConfig(changes) {
@@ -22,7 +22,7 @@ export function settingsPage(root, section, signal) {
   body.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.isComposing && ["text", "password", "number"].includes(event.target.type)) body.querySelector(".btn.primary")?.click();
   });
-  ({ model, resolve, chat, other })[current](body, signal);
+  ({ model, resolve, chat, other, prompt })[current](body, signal);
 }
 
 const lines = (text) => text.split("\n").map((t) => t.trim()).filter(Boolean);
@@ -145,7 +145,6 @@ function chat(body, signal) {
     ["auto", "配置と移動、取り消しにくい変更だけ確認する", "クリップの配置と移動、タイムラインの作成、削除、上書き保存、スクリプトの実行と、ほかのクリップが消えるトリムの前にたずねます。そのほかの変更は、たずねずに実行します。"],
   ];
   const steps = h("input", { type: "number", class: "num short", min: 1, max: 200, value: cfg.max_steps });
-  const prompt = h("textarea", { rows: 8, value: cfg.system_prompt, placeholder: "例: 報告は箇条書きで短く。ナレーションは A1、音楽は A3 に置く" });
   const tools = h("div", { class: "stack" }, h("p", { class: "quiet" }, "ツールの一覧を読んでいます。"));
   const profile = h("select", { onchange: (event) => doing(event.currentTarget, async () => (await saveConfig({ tool_profile: profile.value }), drawTools())) }, options([["compact", "よく使うものだけ（おすすめ）"], ["full", "すべて"]], cfg.tool_profile));
 
@@ -183,9 +182,9 @@ function chat(body, signal) {
     h("h2", {}, "変更の前の確認"),
     h("div", { class: "choices", role: "radiogroup", "aria-label": "変更の前の確認" }, modes.map(([key, label, note]) => h("label", { class: "choice" }, h("input", { type: "radio", name: "mode", value: key, checked: key === mode, onchange: () => (mode = key) }), h("span", {}, label, h("small", {}, note))))),
     field("続けて行う手数の上限", h("span", { class: "row" }, steps, "手"), "ここまで進んだら、いったん止まって続けるかをたずねます。"),
-    field("いつも守ってほしいこと", prompt, "素材の設定に合わせる、確かめてから編集する、などの基本は、もともと入っています。"),
+    h("p", { class: "quiet" }, "いつも守ってほしいことは、", h("a", { href: "#/settings/prompt" }, "システムプロンプト"), "に書きます。"),
     h("div", { class: "row" }, button("保存", (event) => doing(event.currentTarget, async () => {
-      await saveConfig({ approval_mode: mode, max_steps: Number(steps.value), system_prompt: prompt.value });
+      await saveConfig({ approval_mode: mode, max_steps: Number(steps.value) });
       toast("保存しました。", { kind: "ok" });
     }), { kind: "primary" })),
     h("h2", {}, "モデルに渡すツール"), field("範囲", profile, "少ないほど、小さなモデルでも選び間違えにくくなります。"), tools);
@@ -199,4 +198,27 @@ function other(body) {
     h("div", { class: "row" }, button("フォルダーを開く", (event) => doing(event.currentTarget, () => post("/api/open-folder")))),
     h("h2", {}, "キー操作"), h("dl", { class: "facts" }, keys.map(([k, v]) => [h("dt", {}, k), h("dd", { class: "num" }, v)])),
     h("p", { class: "quiet" }, `UnCheval ${app.state.version}`));
+}
+
+function prompt(body, signal) {
+  const cfg = app.state.config;
+  const parts = [
+    ["digest", "digest_prompt", "ダイジェスト", "例: 静かに始めて、余韻を残して終える。ナレーションより、出演者の言葉を優先する", "要約、構成、場所探し、画の評価、カット選びの全部に効きます。2,000文字まで。"],
+    ["sort", "sorting_prompt", "素材整理", "例: カメラが動き始めるまでの待ちは、外す候補にする。笑い声のある所は残す", "見分けるときと、画を見るときに効きます。2,000文字まで。"],
+    ["chat", "system_prompt", "チャット", "例: 報告は箇条書きで短く。ナレーションは A1、音楽は A3 に置く", "もともとの「守ること」と食い違うときは、「守ること」が優先されます。"],
+  ].map(([kind, key, label, example, note]) => ({ kind, key, label, note, own: h("textarea", { rows: 6, value: cfg[key], placeholder: example, maxlength: kind === "chat" ? undefined : 2000 }), built: h("div", { class: "stack" }) }));
+
+  show(body, h("h1", {}, "システムプロンプト"),
+    h("p", { class: "lead" }, "モデルにいつも守ってほしいことを書きます。もともとの指示に書き足す形で、次に始める作業から効きます。今回だけの指示は、作業の「伝えておくこと」に書きます。"),
+    parts.map((p) => [field(p.label, p.own, p.note), folded(`${p.label}の、もともとの指示を見る`, p.built)]),
+    h("p", { class: "quiet" }, "カットの長さ合わせや、素材整理で切り過ぎを防ぐ決まりは、アプリが守ります。ここに書いても変わりません。"),
+    h("div", { class: "row" }, button("保存", (event) => doing(event.currentTarget, async () => {
+      await saveConfig(Object.fromEntries(parts.map((p) => [p.key, p.own.value])));
+      toast("保存しました。次に始める作業から使います。", { kind: "ok" });
+    }), { kind: "primary" })));
+  get("/api/prompts", { signal }).then((texts) => {
+    for (const p of parts) show(p.built, texts[p.kind].map(({ title, text }) => [h("strong", {}, title), h("pre", {}, text)]));
+  }, (error) => {
+    if (!signal.aborted) for (const p of parts) show(p.built, notice("error", error.message));
+  });
 }

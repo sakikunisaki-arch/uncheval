@@ -17,12 +17,13 @@ import logging
 import re
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from . import builder, digest, prompts, sorting
-from .config import data_dir, write_atomic
+from .config import AppConfig, data_dir, write_atomic
 from .events import EventHub
 from .hearing import Hearing, HearingError
 from .llm import LLMClient, LLMError, estimate_tokens
@@ -84,8 +85,8 @@ class JobStore:
 
 
 class Jobs:
-    def __init__(self, api: ResolveApi, llm: LLMClient, hub: EventHub, hearing: Hearing, store: JobStore | None = None) -> None:
-        self.api, self.llm, self.hub, self.hearing = api, llm, hub, hearing
+    def __init__(self, api: ResolveApi, llm: LLMClient, hub: EventHub, hearing: Hearing, store: JobStore | None = None, config: Callable[[], AppConfig] = AppConfig) -> None:
+        self.api, self.llm, self.hub, self.hearing, self._config = api, llm, hub, hearing, config
         self.store = store or JobStore()
         self._jobs: dict[str, dict[str, Any]] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -141,7 +142,7 @@ class Jobs:
         """Everything the screen shows for one job, including derived numbers."""
         job = self.get(job_id)
         clip = self._clip(job)
-        out = {k: v for k, v in job.items() if k not in ("verdicts", "clip_raw", "undo", "redo", "candidates")}
+        out = {k: v for k, v in job.items() if k not in ("verdicts", "clip_raw", "undo", "redo", "candidates", "own_prompt")}
         out["clip"] = clip.to_dict()
         out["can_undo"], out["can_redo"] = bool(job.get("undo")), bool(job.get("redo"))
         if job.get("build"):
@@ -396,6 +397,8 @@ class Jobs:
                 await self._read(job)
                 self._publish(job)
                 if not by_hand:
+                    # Read once: a change in the settings counts from the next run on, not from the middle of this one.
+                    job["own_prompt"] = (self._config().digest_prompt if job["kind"] == "digest" else self._config().sorting_prompt).strip()
                     await (self._propose_digest(job) if job["kind"] == "digest" else self._propose_sorting(job))
                 job["state"] = "ready"
         except asyncio.CancelledError:
@@ -488,7 +491,11 @@ class Jobs:
                 shown_at = time.monotonic()
                 self._step(job, label, done, total, f"{'Writing the answer' if writing else 'Thinking'} (~{tokens:,} tokens)")
 
-        return await self.llm.ask_json(system, user, schema, on_delta=on_delta)
+        return await self.llm.ask_json(prompts.with_own(system, job.get("own_prompt", "")), user, schema, on_delta=on_delta)
+
+    def _context(self, job: dict[str, Any], model: Any) -> int:
+        """Tokens there are for the work itself, next to what the user wrote in the settings."""
+        return self.llm.context_of(model) - estimate_tokens(job.get("own_prompt", ""))
 
     # -- digest ----------------------------------------------------------------------------------
 
@@ -541,7 +548,7 @@ class Jobs:
     async def _propose_digest(self, job: dict[str, Any]) -> None:
         clip, lines, params = self._clip(job), self._lines(job), job["params"]
         model = await self.llm.current_model()
-        context = self.llm.context_of(model)
+        context = self._context(job, model)
         count = int(params["cuts"]) or digest.default_cut_count(float(params["seconds"]))
         target = self._target(job)
         speech = [line for line in lines if line.kind == "speech"]
@@ -789,7 +796,7 @@ class Jobs:
         clip, lines, params = self._clip(job), self._lines(job), job["params"]
         old = self._verdicts(job)
         model = await self.llm.current_model()
-        chunks = self._chunks(lines, clip, self.llm.context_of(model))
+        chunks = self._chunks(lines, clip, self._context(job, model))
         verdicts: dict[int, sorting.Verdict] = {}
         missing = 0
         spoken = any(line.kind == "speech" for line in lines)

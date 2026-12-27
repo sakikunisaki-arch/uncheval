@@ -129,6 +129,15 @@ class AppTest(AppCase):
         saved = json.loads(config_file().read_text(encoding="utf-8"))
         self.assertEqual((saved["max_steps"], saved["llm_api_key"], saved["system_prompt"]), (60, "very-secret", "私の指示"))
 
+    def test_own_prompts(self):
+        built_in = self.client.get("/api/prompts").json()
+        self.assertEqual(set(built_in), {"digest", "sort", "chat"})
+        self.assertTrue(all(row["title"] and len(row["text"]) > 100 for rows in built_in.values() for row in rows))
+        shown = self.client.patch("/api/config", json={"changes": {"digest_prompt": "余韻を残す", "sorting_prompt": "笑い声は残す"}}).json()["config"]
+        self.assertEqual((shown["digest_prompt"], shown["sorting_prompt"], shown["system_prompt"]), ("余韻を残す", "笑い声は残す", "私の指示"))
+        self.assertEqual(self.client.patch("/api/config", json={"changes": {"digest_prompt": "あ" * 2001}}).status_code, 409)
+        self.assertEqual(json.loads(config_file().read_text(encoding="utf-8"))["digest_prompt"], "余韻を残す")
+
     def test_problems_are_answered_in_words(self):
         self.connected()
         self.assertEqual(self.client.get("/api/llm").json()["error"]["code"], "offline")

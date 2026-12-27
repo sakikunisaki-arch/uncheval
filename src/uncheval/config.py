@@ -93,6 +93,10 @@ def detect_official_mcp_command() -> str:
     return next((str(file) for folder in _programs() for part in parts if (file := folder / part / name).is_file()), "")
 
 
+#: Characters. These go into every question of a job, next to the transcript.
+PROMPT_LENGTH = 2000
+
+
 class AppConfig(BaseModel):
     # Unknown keys are kept, so that another version of the app does not lose its settings.
     model_config = ConfigDict(extra="allow", validate_assignment=True)
@@ -124,8 +128,10 @@ class AppConfig(BaseModel):
     official_mcp_command: str = ""
     official_mcp_args: list[str] = Field(default_factory=list)
 
-    #: The user's own additions. The built-in rules live in prompts.py and always apply.
+    #: The user's own additions to the system prompts: of the chat, of digests, of sorting. The built-in texts live in prompts.py.
     system_prompt: str = ""
+    digest_prompt: str = Field(default="", max_length=PROMPT_LENGTH)
+    sorting_prompt: str = Field(default="", max_length=PROMPT_LENGTH)
 
     @property
     def api_key(self) -> str:

@@ -33,6 +33,19 @@ def chat_system(extra: str, limits: dict[str, list[str]] | None = None) -> str:
     return "\n\n".join(parts)
 
 
+def with_own(system: str, own: str) -> str:
+    """Instructions of a digest or of sorting, with what the user wrote in the settings.
+
+    It wins over how to choose, or it would change nothing. What must hold every time is not asked of the model anyway.
+    """
+    if not own.strip():
+        return system
+    return f"""{system}
+
+編集者がいつも守ってほしいこと（選び方や書き方が上と食い違う場合は、こちらを優先する。「編集者からの指示」と食い違う場合は、その指示を優先する。答えの JSON の形は変えない）:
+{own.strip()}"""
+
+
 # -- digest ----------------------------------------------------------------------------------
 
 ROLES = ("導入", "題名", "話題", "画", "山場", "見せ場", "締め")
@@ -267,6 +280,14 @@ SORT_SCHEMA: dict[str, Any] = {
         }
     },
     "required": ["items"],
+}
+
+
+#: What the model is told anyway, to be read in the settings.
+BUILT_IN: dict[str, list[tuple[str, str]]] = {
+    "digest": [("要約と構成を考える", DIGEST_OUTLINE), ("長い番組を、範囲ごとに読む", DIGEST_NOTES), ("使う場所を探す", DIGEST_SCAN), ("画を見る", PICTURES + PICTURES_FOR_PARTS), ("カットを選んで並べる", DIGEST_COMPOSE)],
+    "sort": [("素材を見分ける", SORT), ("画を見る", PICTURES)],
+    "chat": [("守ること", CHAT_RULES)],
 }
 
 

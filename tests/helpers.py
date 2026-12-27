@@ -77,7 +77,7 @@ class StudioCase(HomeCase, unittest.IsolatedAsyncioTestCase):
         self.llm = LLMClient(lambda: self.config, httpx.ASGITransport(app=self.fake.app))
         self.hub, self.api = EventHub(), ResolveApi(self.official)
         self.hearing = FakeHearing(self._material)
-        self.jobs = Jobs(self.api, self.llm, self.hub, self.hearing)
+        self.jobs = Jobs(self.api, self.llm, self.hub, self.hearing, config=lambda: self.config)
         self.agent = Agent(lambda: self.config, self.llm, self.connection, self.api, self.hub, self.hearing)
         self.addCleanup(setattr, chat, "SETTLE", chat.SETTLE)
         chat.SETTLE = 0
