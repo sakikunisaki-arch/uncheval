@@ -226,8 +226,8 @@ def unfit(clip: Clip, fmt: Format) -> str:
         return ""
     rates = "・".join(rate for rate in STANDARD_RATES if float(rate) <= 60 and Rate.parse(rate).is_whole == whole)
     return (
-        f"「{clip.name}」は {clip.rate.label} fps、タイムラインは {fmt.scan_label} です。小数の fps と整数の fps をまたぐと、Resolve が素材の違う場所を置いたり、応答しなくなったりするため、"
-        f"配置も移動もできません。この素材を使えるのは、{'整数' if whole else '小数'}の fps（{rates}）のタイムラインです。何も実行していません。"
+        f"「{clip.name}」は {clip.rate.label} fps、タイムラインは {fmt.scan_label} です。ドロップフレームの fps（29.97 など）とノンドロップフレームの fps（30 など）をまたぐと、Resolve が素材の違う場所を置いたり、応答しなくなったりするため、"
+        f"配置も移動もできません。この素材を使えるのは、{'ノンドロップフレーム' if whole else 'ドロップフレーム'}の fps（{rates}）のタイムラインです。何も実行していません。"
     )
 
 

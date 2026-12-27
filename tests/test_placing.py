@@ -233,7 +233,7 @@ class RateTest(PlacingCase):
             self.ready()
             args = {"clips": [name], "source_start_frame": 0, "source_end_frame": 24}
             await (self.allowed("edit_add_clips", args, name) if fits else self.refused("edit_add_clips", args, "またぐ", name))
-            other = self.resolve.open.pool.CreateEmptyTimeline("整数")  # follows the project, like most
+            other = self.resolve.open.pool.CreateEmptyTimeline("別の設定")  # follows the project, like most
             other.SetSettings({"useCustomSettings": "1", "timelineFrameRate": "24"})
             self.resolve.open.current, args["record_frame"] = other, other.first
             await (self.allowed("edit_add_clips", args, name) if not fits else self.refused("edit_add_clips", args, "またぐ", name))

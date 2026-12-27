@@ -38,5 +38,5 @@ class TermsTest(WordingCase):
 
     def test_terms(self):
         for name, text in self.texts().items():
-            for unclear in ("隣の", "隣に"):
+            for unclear in ("隣の", "隣に", "整数", "小数"):
                 self.assertNotIn(unclear, text, name)

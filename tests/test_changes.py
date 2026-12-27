@@ -331,7 +331,7 @@ class ForecastTest(ForecastCase):
                 self.assertEqual("応答しなくなったり" in (await self.foresee("edit_add_clips", clips=[name])).refusal, name in not_these, name)
             self.assertIn(f"「{not_these[0]}」", (await self.foresee("edit_add_clips", clips=[fits[0], not_these[0]])).refusal, "one is enough")
             broadcast_timeline(self.resolve)
-        self.assertIn("整数の fps（24・25・30・48・50・60）", (await self.foresee("edit_add_clips", clips=["シネマ_24p.mov"])).refusal)
+        self.assertIn("ノンドロップフレームの fps（24・25・30・48・50・60）", (await self.foresee("edit_add_clips", clips=["シネマ_24p.mov"])).refusal)
 
     async def test_what_placing_cannot_do(self):
         self.studio()
