@@ -109,7 +109,7 @@ export function sortBody(job, signal) {
         h("span", { class: "num block-tc" }, row.source_in),
         h("span", { class: "num block-length" }, row.length),
         h("span", { class: "block-why" }, inShort(row)),
-        h("span", { class: "block-text" }, row.text || h("i", {}, ["発話なし", row.what].filter(Boolean).join("　"))));
+        h("span", { class: "block-text" }, row.text || h("i", {}, [view.heard && "発話なし", row.what].filter(Boolean).join("　") || "内容は未確認")));
     }) : h("div", { class: "empty" }, h("p", {}, filter === "drop" ? "外す候補はありません。" : "この段階の区間はありません。")));
     // After a decision the next row is selected, and the keyboard has to follow it.
     if (list.contains(document.activeElement)) rowAt(cursor)?.focus({ preventScroll: true });
@@ -148,7 +148,7 @@ export function sortBody(job, signal) {
       h("div", { class: "context" }, context.map((line) => {
         const inside = picked.some((r) => line.n >= r.line_from && line.n <= r.line_to);
         const block = stageOf(line.n);
-        return h("div", { class: `line ${inside ? "" : "outside"}` }, h("i", { class: `swatch ${block ? TONES[block.stage] : "none"}` }), h("span", { class: "num line-tc" }, line.tc), h("span", { class: "line-text" }, line.kind === "speech" ? line.text : `発話なし ${line.length}`));
+        return h("div", { class: `line ${inside ? "" : "outside"}` }, h("i", { class: `swatch ${block ? TONES[block.stage] : "none"}` }), h("span", { class: "num line-tc" }, line.tc), h("span", { class: "line-text" }, line.kind === "speech" ? line.text : `${view.heard ? "発話なし" : "長さ"} ${line.length}`));
       })),
       h("p", { class: "quiet keys" }, h("kbd", {}, "↑"), h("kbd", {}, "↓"), " 移動　", h("kbd", {}, "Shift"), " まとめて選ぶ　", h("kbd", {}, "0"), " モデルの判定に戻す　", h("kbd", {}, "Ctrl"), h("kbd", {}, "Z"), " 元に戻す"));
   }
@@ -222,7 +222,7 @@ export function sortBody(job, signal) {
       const at = frame ?? block.cut_in;
       const line = now.lines.find((x) => at >= x.cell_start && at < x.cell_end);
       const stage = now.blocks.find((b) => at >= b.cut_in && at < b.cut_out);
-      return [h("b", { class: "num" }, clipTc(now.clip, at)), stage && h("b", {}, `${STAGES[stage.stage]}${stage.reason !== "なし" ? `　${stage.reason}` : ""}`), h("span", {}, line?.text || (now.lines.length ? "発話なし" : ""))];
+      return [h("b", { class: "num" }, clipTc(now.clip, at)), stage && h("b", {}, `${STAGES[stage.stage]}${stage.reason !== "なし" ? `　${stage.reason}` : ""}`), h("span", {}, line?.text || (now.lines.length && now.heard ? "発話なし" : ""))];
     },
     map(next, heads) {
       const { clip, blocks, summary } = next;
@@ -272,6 +272,6 @@ function comparison(view) {
     notice(c.lost_rate ? "warn" : "ok", c.lost_rate ? `「${c.timeline}」で使った ${c.used_length} のうち ${c.lost_rate}% が、外す候補に入っています。` : `「${c.timeline}」で使った ${c.used_length} は、外す候補に入っていません。`),
     h("dl", { class: "facts" },
       [["落としてしまう率", `${c.lost_rate}%`], ["要確認に入っていた割合", `${c.in_check_rate}%`], ["短くなる割合", `${view.summary.shortened}%`], ["外す候補から戻した数", `${view.summary.restored}`], ["確認にかけた時間", view.review_seconds ? duration(view.review_seconds) : "記録なし"]].map(([k, v]) => [h("dt", {}, k), h("dd", { class: "num" }, v)])),
-    lost.length ? h("table", { class: "table" }, h("thead", {}, h("tr", {}, ["位置", "理由", "内容"].map((t) => h("th", {}, t)))), h("tbody", {}, lost.map((b) => h("tr", {}, h("td", { class: "num" }, b.source_in), h("td", { class: "nowrap" }, b.human ? "人が判定" : b.reason), h("td", {}, b.text || "発話なし"))))) : null,
+    lost.length ? h("table", { class: "table" }, h("thead", {}, h("tr", {}, ["位置", "理由", "内容"].map((t) => h("th", {}, t)))), h("tbody", {}, lost.map((b) => h("tr", {}, h("td", { class: "num" }, b.source_in), h("td", { class: "nowrap" }, b.human ? "人が判定" : b.reason), h("td", {}, b.text || b.what || (view.heard ? "発話なし" : "内容は未確認")))))) : null,
   ];
 }

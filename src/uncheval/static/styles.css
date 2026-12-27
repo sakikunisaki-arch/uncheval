@@ -290,6 +290,7 @@ body:has(.composer) > .toasts { bottom: 112px; }
 .line.on { background: var(--raised); }
 .line-tc { color: var(--soft); }
 .line.silence .line-text { color: var(--faint); }
+.lines.in-stills .line { grid-template-columns: 34px 92px 112px minmax(0, 1fr); align-items: center; }
 .line-text small { display: block; color: var(--soft); font-size: 12px; }
 .line-text small.caution { color: var(--amber-text); }
 .line-marks { display: flex; gap: 2px; flex-wrap: wrap; justify-content: flex-end; }

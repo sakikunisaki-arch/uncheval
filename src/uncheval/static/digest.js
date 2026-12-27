@@ -1,7 +1,7 @@
 // The cuts of a digest beside the transcript they come from.
 
 import { button, check, h, icon, options, redraw, show } from "./dom.js";
-import { api, picture, post } from "./store.js";
+import { api, picture, pictureInView, post } from "./store.js";
 import { clipTc, length } from "./time.js";
 
 const ROLES = ["導入", "題名", "話題", "画", "山場", "見せ場", "締め"];
@@ -19,10 +19,12 @@ export function digestBody(job) {
   const search = h("input", { type: "search", placeholder: "言葉で探す", "aria-label": "文字起こしを探す", oninput: () => ((query = search.value.trim()), drawLines()) });
   const onlyBox = check("候補だけ", false, (on) => ((only = on), drawLines()));
   const add = button("カットに加える", () => addLines(), { small: true, icon: "plus", title: "選んだ行をカットに加える（Enter）" });
-  const lines = h("div", { class: "lines", role: "listbox", "aria-label": "文字起こし", "aria-multiselectable": "true", onkeydown: lineKeys });
+  const lines = h("div", { class: "lines", role: "listbox", "aria-multiselectable": "true", onkeydown: lineKeys });
+  const linesTitle = h("h2", {});
+  const searchBox = h("label", { class: "search" }, icon("search"), search);
   const el = h("div", { class: "split" },
     h("section", { class: "panel column" }, cutsHead, cuts),
-    h("section", { class: "panel column" }, h("header", { class: "panel-head" }, h("h2", {}, "文字起こし"), h("label", { class: "search" }, icon("search"), search), onlyBox, h("span", { class: "grow" }), add), lines));
+    h("section", { class: "panel column" }, h("header", { class: "panel-head" }, linesTitle, searchBox, onlyBox, h("span", { class: "grow" }), add), lines));
 
   const plan = () => view.plan.cuts;
   const usedBy = () => {
@@ -108,6 +110,7 @@ export function digestBody(job) {
     };
     const role = h("select", { class: "role", "aria-label": "役割", data: { focus: `${cut.id}-role` }, onclick: (event) => event.stopPropagation(), onchange: () => alter(cut.id, () => ({ role: role.value })) }, options(ROLES.map((r) => [r, r]), cut.role));
     const still = h("img", { class: "still", alt: "", loading: "lazy" });
+    const words = cut.text || (!view.heard && cut.reason) || unspoken();
     const middle = cut.kind === "speech" ? Math.min(cut.end - 1, cut.start + Math.round(view.clip.nominal / 2)) : Math.round((cut.start + cut.end) / 2);
     const row = h("div", { class: `cut ${on ? "on" : ""}`, role: "listitem", tabindex: on || (!selected && i === 0) ? 0 : -1, "aria-current": on ? "true" : undefined, data: { focus: cut.id },
       onclick: (event) => !event.target.closest("button, select") && select(cut.id, { focus: true }),
@@ -129,8 +132,8 @@ export function digestBody(job) {
       still,
       h("div", { class: "cut-main" },
         h("div", { class: "cut-line" }, role, h("span", { class: "num" }, `${cut.source_in} – ${cut.source_out}`), h("strong", { class: "num" }, cut.length), cut.locked && h("span", { class: "locked", title: "長さを固定中" }, icon("lock"))),
-        h("p", { class: "cut-text" }, cut.text || "発話のない画"),
-        cut.reason && h("p", { class: "cut-why" }, cut.reason),
+        h("p", { class: "cut-text" }, words),
+        cut.reason && cut.reason !== words && h("p", { class: "cut-why" }, cut.reason),
         cut.notes.map((text) => h("p", { class: "cut-note" }, icon("warn"), text)),
         on && h("div", { class: "cut-tools" },
           ["in", "out"].map((side) => h("span", {}, side.toUpperCase(), [-10, -1, 1, 10].map((by) => nudge(side, by)))),
@@ -149,10 +152,13 @@ export function digestBody(job) {
     const target = h("input", { type: "number", class: "num short", min: 2, max: 3600, value: view.params.seconds, "aria-label": "目標の長さ（秒）", data: { focus: "target" }, onchange: () => job.change(() => api("PATCH", `/api/jobs/${job.id}`, { params: { seconds: target.value } })) });
     const fit = button("長さを合わせる", () => save((list) => list, true), { small: true, disabled: !list.length || difference === 0, title: "固定していないカットの前後を伸び縮みさせます" });
     redraw(cutsHead, h("h2", {}, `カット ${list.length}`), h("span", { class: "num total" }, total), h("span", { class: difference ? "caution" : "exact" }, list.length ? off : ""), h("span", { class: "grow" }), h("label", { class: "row" }, "目標", target, "秒"), fit);
-    redraw(cuts, list.length ? list.map(cutRow) : h("div", { class: "empty" }, h("p", {}, "まだカットがありません。"), h("p", {}, "右の文字起こしから行を選び、「カットに加える」を押してください。")));
+    redraw(cuts, list.length ? list.map(cutRow) : h("div", { class: "empty" }, h("p", {}, "まだカットがありません。"), h("p", {}, `右の${view.heard ? "文字起こしから行" : "一覧から画"}を選び、「カットに加える」を押してください。`)));
   }
 
-  // -- the transcript -------------------------------------------------------------------------------
+  // -- the transcript, or stills in even steps when there is none ------------------------------------
+
+  /** Without a transcript nobody knows whether something is said, so nothing is claimed about it. */
+  const unspoken = (now = view) => (now.heard ? "発話のない画" : "画");
 
   const shownLines = () => {
     const wanted = new Set(view.candidates.flatMap((c) => Array.from({ length: c.line_to - c.line_from + 1 }, (_, i) => c.line_from + i)));
@@ -183,6 +189,10 @@ export function digestBody(job) {
     const [a, b] = range ? [Math.min(...range), Math.max(...range)] : [0, -1];
     const rows = shownLines();
     add.disabled = !range;
+    linesTitle.textContent = view.heard ? "文字起こし" : "画の一覧";
+    lines.setAttribute("aria-label", linesTitle.textContent);
+    lines.classList.toggle("in-stills", !view.heard);
+    searchBox.hidden = !view.heard;
     redraw(lines, rows.length ? rows.map((line) => {
       const marks = used.get(line.n) || [];
       const idea = best.get(line.n);
@@ -190,8 +200,9 @@ export function digestBody(job) {
       return h("div", { class: `line ${on ? "on" : ""} ${line.kind}`, role: "option", "aria-selected": String(on), tabindex: line.n === (range?.[1] ?? rows[0].n) ? 0 : -1, data: { line: line.n, focus: `line-${line.n}` }, onclick: (event) => choose(line.n, event.shiftKey, true), ondblclick: () => addLines() },
         h("span", { class: "line-marks" }, marks.map(({ cut, i }) => h("i", { class: `chip ${cut.kind === "speech" ? "teal" : "blue"}` }, i + 1))),
         h("span", { class: "num line-tc" }, line.tc),
-        h("span", { class: "line-text" }, line.kind === "speech" ? line.text : `発話なし ${line.length}`,
-          idea && !marks.length && h("small", {}, `候補 ${idea.score} 点　${[...new Set([idea.role, idea.what, idea.reason])].filter(Boolean).join("　")}`),
+        !view.heard && pictureInView(h("img", { class: "still", alt: "" }), job.id, Math.floor((line.start + line.end) / 2), 192),
+        h("span", { class: "line-text" }, line.kind === "speech" ? line.text : `${view.heard ? "発話なし" : "長さ"} ${line.length}`,
+          idea && !marks.length && h("small", {}, idea.kind === "picture" && idea.picture === null ? idea.reason : `候補 ${idea.score} 点　${[...new Set([idea.role, idea.what, idea.reason])].filter(Boolean).join("　")}`),
           line.unreliable && h("small", { class: "caution" }, "聞き取りが不確か")));
     }) : h("div", { class: "empty" }, h("p", {}, query ? `「${query}」を含む行はありません。` : "候補はありません。")));
   }
@@ -218,11 +229,11 @@ export function digestBody(job) {
       const now = view || job.view;
       if (key) {
         const cut = now.plan.cuts.find((c) => c.id === key);
-        return cut && [h("b", { class: "num" }, `${cut.source_in}　${cut.length}`), h("span", {}, cut.text || "発話のない画")];
+        return cut && [h("b", { class: "num" }, `${cut.source_in}　${cut.length}`), h("span", {}, cut.text || unspoken(now))];
       }
       if (frame === undefined) return null;
       const line = now.lines.find((x) => frame >= x.cell_start && frame < x.cell_end);
-      return [h("b", { class: "num" }, clipTc(now.clip, frame)), h("span", {}, line?.text || (now.lines.length ? "発話なし" : ""))];
+      return [h("b", { class: "num" }, clipTc(now.clip, frame)), h("span", {}, line?.text || (now.lines.length && now.heard ? "発話なし" : ""))];
     },
     map(next, heads) {
       view = next;

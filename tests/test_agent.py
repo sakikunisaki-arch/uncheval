@@ -437,8 +437,15 @@ class StudioToolsTest(AgentCase):
         self.assertEqual(len(looked.images), 2)
         checked = await self.agent.studio.call("studio_check_timeline", {"name": "本編_納品版"})
         self.assertEqual(len(checked.data["tracks"]["video1"]), 3)
-        silent = await self.agent.studio.call("studio_read_transcript", {"clip_id": (await self.clip("映像のみ_50p.mov")).id})
-        self.assertIn("文字起こしがありません", silent.error)
+
+    async def test_a_clip_without_a_transcript_is_chosen_by_its_pictures(self):
+        self.studio()
+        clip = {"clip_id": (await self.clip("映像のみ_50p.mov")).id}
+        told = (await self.agent.studio.call("studio_read_transcript", clip)).error
+        self.assertRegex(told, r"文字起こしがありません.*studio_look に行番号（1〜12。")
+        self.assertEqual(len((await self.agent.studio.call("studio_look", {**clip, "lines": [1, 6, 12]})).images), 3)
+        built = await self.agent.studio.call("studio_build_timeline", {**clip, "name": "画だけ", "cuts": [{"from_line": 1}, {"from_line": 12}]})
+        self.assertTrue(built.ok and built.data["verified"], built)
 
     async def test_the_whole_transcript_can_be_read_page_by_page(self):
         """Checked on what the model receives, with a short and with a long context."""

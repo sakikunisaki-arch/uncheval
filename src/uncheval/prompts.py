@@ -117,6 +117,10 @@ PICTURES = """映像の静止画を渡します。番号ごとに、見えるも
 大きな文字があると目立って見えますが、文字の派手さを picture に含めないでください。
 文字を取り除いても良い画かどうかで picture を決めます。JSON だけを返す。"""
 
+#: Added when nothing is known of what is said: captions are then the only words there are.
+PICTURES_WITHOUT_WORDS = "この素材は、話の内容が分かりません。テロップやタイトルを読めるときは、その要点も what に入れてください（30字以内）。"
+COMPOSE_WITHOUT_WORDS = "話の内容は分かりません。画の内容だけで構成を決めてください。"
+
 PICTURES_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {

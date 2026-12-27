@@ -7,8 +7,12 @@ import { length } from "./time.js";
 
 const PRESETS = [15, 30, 60, 90];
 const DEFAULTS = {
-  digest: { seconds: 30, cuts: "", brief: "", use_vision: true },
-  sort: { brief: "", use_vision: true, min_confidence: 70, handle_seconds: 1, min_drop_seconds: 2 },
+  digest: { seconds: 30, cuts: "", brief: "", use_transcript: true, use_vision: true },
+  sort: { brief: "", use_transcript: true, use_vision: true, min_confidence: 70, handle_seconds: 1, min_drop_seconds: 2 },
+};
+const TEXTS = {
+  digest: { words: "話の内容で選べます。聞き取りが悪いときは、外してください。", blind: "素材の全体から等間隔に取り出した、仮の案になります。" },
+  sort: { words: "話の内容で見分けます。聞き取りが悪いときは、外してください。", blind: "見分けられず、すべて「要確認」に入ります。" },
 };
 const drafts = {}; // what was chosen and typed, until the work starts: a look at the settings must not lose it
 
@@ -119,23 +123,29 @@ export function startPage(area, kind, signal) {
       return show(form, h("div", { class: "empty" }, h("p", {}, connectionProblem() ? "Resolve につながると、素材を選べます。" : kind === "digest" ? "左の一覧から素材を選んでください。" : "左の一覧から素材を選んでください。Ctrl キーを押しながら選ぶと、まとめて整理できます。")));
     }
     const model = app.llm;
-    const silent = clips.filter((c) => c.read && !c.transcript?.segments);
+    const told = clips.filter((c) => c.transcript?.segments);
+    const silent = clips.filter((c) => c.read && !(values.use_transcript && c.transcript?.segments));
     const reading = clips.some((c) => !c.read && !c.problem);
     const sees = Boolean(model?.vision);
-    const vision = check("静止画も見て判断する", values.use_vision && sees, (on) => (values.use_vision = on), sees ? "画の見どころと、テロップの強さを別々に評価します。" : !model || model.error ? "画像を読めるモデルにつながると使えます。" : "いまのモデルは画像を読めないため、使えません。");
+    const words = told.length ? check("Resolve の文字起こしを使う", values.use_transcript, (on) => ((values.use_transcript = on), drawForm()), `${TEXTS[kind].words}${told.length < clips.length && !reading ? `ほかの ${clips.length - told.length} 本には、文字起こしがありません。` : ""}`) : null;
+    const vision = check("静止画も見て判断する", values.use_vision && sees, (on) => ((values.use_vision = on), drawForm()), sees ? "画の見どころと、テロップの強さを別々に評価します。" : !model || model.error ? "画像を読めるモデルにつながると使えます。" : "いまのモデルは画像を読めないため、使えません。");
     vision.box.disabled = !sees;
+    vision.box.dataset.focus = "use_vision";
+    if (words) words.box.dataset.focus = "use_transcript";
+    const blind = silent.length && !(sees && values.use_vision) && !model?.error;
     const format = kind === "digest" && clips.length === 1 ? formatField(clips[0], formatChoice, (value) => (formatChoice = value)) : null;
     const ready = !reading && !clips.some((c) => c.problem);
     const go = (byHand) => (event) => doing(event.currentTarget, () => begin(byHand));
     redraw(form,
       h("div", { class: "start-chosen" }, clips.length === 1 ? h("h2", { title: clips[0].name }, clips[0].name) : h("h2", {}, `${clips.length} 本を順番に処理`),
-        h("p", {}, reading ? "文字起こしの有無を確かめています。" : clips.length === 1 ? [clips[0].format.label, `${clips[0].start_tc} – ${clips[0].end_tc}`, clips[0].transcript?.segments ? `文字起こし ${clips[0].transcript.segments} 区間` : ""].filter(Boolean).join("　") : clips.map((c) => c.name).join("、"))),
+        h("p", {}, reading ? "素材の情報を読んでいます。" : clips.length === 1 ? [clips[0].format.label, `${clips[0].start_tc} – ${clips[0].end_tc}`, told.length ? `文字起こし ${told[0].transcript.segments} 区間` : clips[0].read ? "文字起こしなし" : ""].filter(Boolean).join("　") : clips.map((c) => c.name).join("、"))),
       clips.filter((c) => c.problem).map((c) => notice("error", `${c.name}: ${c.problem}`)),
-      silent.length ? notice("warn", [clips.length === 1 ? "この素材は、文字起こしがありません。" : `文字起こしのない素材があります（${silent.map((c) => c.name).join("、")}）。`, "Resolve のメディアプールで素材を右クリックして文字起こしを実行すると、話の内容で選べます。このまま進めると、画だけで選びます。"], [button("もう一度確かめる", (event) => doing(event.currentTarget, () => Promise.all(silent.map(read))), { small: true })]) : null,
       wishes,
       format && field("タイムラインの設定", format.el, "プロジェクトの設定に関係なく、この設定で作ります。"),
       field("伝えておくこと", brief),
+      words,
       vision,
+      blind ? notice("warn", `${silent.length < clips.length ? `${silent.length} 本は、` : ""}文字起こしも静止画も使わないため、${TEXTS[kind].blind}${sees ? "" : "画像を読めるモデルにつなぐと、画を見て判断できます。"}`) : null,
       limits,
       model?.error ? notice("warn", `モデルを使えません。${model.error.message}`, [h("a", { class: "btn small", href: "#/settings/model" }, "モデルの設定")]) : null,
       h("div", { class: "start-actions" },

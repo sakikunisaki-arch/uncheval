@@ -33,6 +33,7 @@ DEFAULTS: dict[str, Any] = {
     "min_confidence": 70,  # a drop suggestion below this goes to "check"
     "handle_seconds": 1.0,  # kept on both sides of everything that is dropped
     "min_drop_seconds": 2.0,  # shorter gaps (after handles) are not worth a cut
+    "use_transcript": True,
     "use_vision": True,
     "brief": "",
 }

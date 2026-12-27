@@ -137,6 +137,9 @@ def answer_by_rule(payload: dict[str, Any]) -> dict[str, Any]:
         picture = next((r for r in rows if "語りなし" in r[5] and int(r[4]) >= 3), None)
         if picture:
             order.insert(2, {"c": int(picture[0]), "role": "画", "why": "語りの後に間を作る"})
+        if not order:  # nothing is known of what is said: the best pictures, the strongest one last
+            best = sorted(sorted(rows, key=lambda r: -int(r[4]))[:6], key=lambda r: int(r[4]))
+            order = [{"c": int(r[0]), "role": "画", "why": f"画の強さ {r[4]}"} for r in best]
         return _json({"order": order[:7] + order[-1:] if len(order) > 8 else order}, "導入で番組を伝え、事実、感情、結末の順に並べます。")
     if '"pictures"' in shape:
         return _json({"pictures": _judge_pictures(last)}, "静止画を1枚ずつ見ています。")

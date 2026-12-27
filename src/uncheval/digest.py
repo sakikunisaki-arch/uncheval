@@ -21,6 +21,7 @@ DEFAULTS: dict[str, Any] = {
     "seconds": 30.0,
     "cuts": 0,  # 0 = derived from the length
     "brief": "",
+    "use_transcript": True,
     "use_vision": True,
     "crossfade_seconds": 0.27,
     "fade_out_seconds": 0.67,
@@ -162,9 +163,10 @@ def without_overlaps(candidates: list[Candidate]) -> list[Candidate]:
     return kept
 
 
-def candidate_for_model(c: Candidate, clip: Clip) -> str:
+def candidate_for_model(c: Candidate, clip: Clip, heard: bool = True) -> str:
+    """`heard`: somebody listened, so that a picture without words is known to have none."""
     seconds = (c.end - c.start) / float(clip.rate.exact)
-    text = (c.text if len(c.text) <= 90 else f"{c.text[:90]}…") if c.kind == "speech" else f"（語りなし）{c.what or '画'}"
+    text = (c.text if len(c.text) <= 90 else f"{c.text[:90]}…") if c.kind == "speech" else f"{'（語りなし）' if heard else ''}{c.what or '画'}"
     return f"{c.n}|{c.role}|{clock(c.start, clip)}|{seconds:.1f}秒|{c.score}|{text}"
 
 
@@ -186,6 +188,12 @@ def simple_order(candidates: list[Candidate], count: int) -> list[Candidate]:
     """A usable order without the model: strongest candidates, in the order of the source."""
     best = sorted(candidates, key=lambda c: -c.score)[:count]
     return sorted(best, key=lambda c: c.start)
+
+
+def evenly(candidates: list[Candidate], count: int) -> list[Candidate]:
+    """A choice from the whole length of the source, when nothing says which ones are better."""
+    count = min(count, len(candidates))
+    return [candidates[(2 * i + 1) * len(candidates) // (2 * count)] for i in range(count)]
 
 
 # -- fitting --------------------------------------------------------------------------------

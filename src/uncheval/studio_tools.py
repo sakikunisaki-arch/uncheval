@@ -163,7 +163,7 @@ class StudioTools:
     async def _read_transcript(self, args: dict[str, Any], room: int) -> ToolResult:
         _, clip, lines = await self._material(args["clip_id"])
         if not (clip.raw.get("transcript") or {}).get("segments"):
-            return ToolResult(False, error="この素材には文字起こしがありません。Resolve のメディアプールで、素材の文字起こしを実行してください。")
+            return ToolResult(False, error=f"この素材には文字起こしがありません。studio_look に行番号（1〜{len(lines)}。素材を同じ長さに区切ったもの）を渡すと、画を見て選べます。")
         search = str(args.get("search") or "").strip()
         first, count = int(args.get("from_line") or 1), int(args.get("count") or len(lines))
         rows = [line for line in lines[first - 1 :] if search in line.text]

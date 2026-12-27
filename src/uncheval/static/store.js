@@ -111,6 +111,21 @@ export function picture(img, job, offset, size = 320) {
   return img;
 }
 
+/** The same for a long list: only what comes into view is fetched. */
+export function pictureInView(img, job, offset, size) {
+  if (pictures.has(`${job}:${offset}:${size}`)) return picture(img, job, offset, size);
+  img.fetch = () => picture(img, job, offset, size);
+  inView.observe(img);
+  return img;
+}
+const inView = new IntersectionObserver((entries) => {
+  for (const { isIntersecting, target } of entries) {
+    if (!isIntersecting) continue;
+    inView.unobserve(target);
+    target.fetch();
+  }
+});
+
 function paint(img, data) {
   img.classList.toggle("missing", !data);
   if (data) img.src = data;

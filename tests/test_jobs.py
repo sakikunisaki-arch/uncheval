@@ -110,15 +110,55 @@ class DigestTest(StudioCase):
         self.assertGreater(len(view["plan"]["cuts"]), 2)
         self.assertTrue(any("候補を選んでいません" in w for w in view["warnings"]), view["warnings"])
 
-    async def test_clips_without_a_transcript_or_a_seeing_model(self):
+    async def test_without_a_transcript_the_pictures_decide(self):
+        self.studio()
+        view = await self.finished_job("digest", SILENT, seconds=10)
+        self.assertEqual((view["error"], view["heard"], view["plan"]["difference"], {c["kind"] for c in view["plan"]["cuts"]}), (None, False, 0, {"picture"}))
+        self.assertTrue(all(c["reason"] != "画は未評価" for c in view["plan"]["cuts"]))
+        self.assertEqual(view["warnings"], [], "a normal way to work, and the model has put them in order")
+        self.assertTrue(all(c["reason"].startswith("画の強さ") for c in view["plan"]["cuts"]))
+        asked = json.dumps([r["messages"][1:] for r in self.fake.requests], ensure_ascii=False)
+        for words in ("テロップやタイトルを読めるときは", "話の内容は分かりません"):
+            self.assertIn(words, asked)
+        self.assertNotIn("語りなし", asked, "nobody listened")
+
+    async def test_a_transcript_that_is_not_wanted_is_not_used(self):
+        self.studio()
+        view = await self.finished_job("digest", use_transcript=False)
+        self.assertGreater(view["clip"]["transcript"]["segments"], 0)
+        self.assertEqual((view["error"], view["heard"], {x["kind"] for x in view["lines"]}, {c["kind"] for c in view["plan"]["cuts"]}), (None, False, {"silence"}, {"picture"}))
+        self.assertNotIn("灯台", json.dumps([r["messages"][1:] for r in self.fake.requests], ensure_ascii=False).replace("島の灯台_PGM.mxf", ""), "what is said never reaches the model")
+        shown = await self.jobs.preview(view["id"])
+        self.assertTrue((await self.jobs.build(view["id"], shown["ticket"]))["build"]["ok"])
+
+    async def test_neither_words_nor_pictures_give_something_to_begin_with(self):
         self.studio(vision=False)
-        view = await self.finished_job("digest", "映像のみ_50p.mov")
-        self.assertEqual(view["state"], "ready")
-        self.assertIn("候補を選べませんでした", view["error"]["message"])
-        self.assertTrue(any("文字起こしがありません" in w for w in view["warnings"]))
-        self.studio(vision=True)
-        view = await self.finished_job("digest", "映像のみ_50p.mov", seconds=10)
-        self.assertEqual((view["error"], {c["kind"] for c in view["plan"]["cuts"]}), (None, {"picture"}))
+        for name, params in ((SILENT, {}), (PROGRAMME, {"use_transcript": False})):
+            view = await self.finished_job("digest", name, seconds=20, **params)
+            cuts, whole = view["plan"]["cuts"], view["clip"]["frames"]
+            self.assertEqual((view["state"], view["error"], view["plan"]["difference"], len(cuts)), ("ready", None, 0, 5))
+            for n, cut in enumerate(cuts):
+                self.assertTrue(n / 5 <= (cut["start"] + cut["end"]) / 2 / whole <= (n + 1) / 5, "one from each fifth of the material")
+            self.assertEqual(len([w for w in view["warnings"] if "仮の案" in w and "話の内容も画も見ていない" in w]), 1)
+        self.assertEqual(self.fake.requests, [], "there is nothing to ask the model")
+
+    async def test_ratings_that_cannot_be_read_do_not_end_the_work(self):
+        self.studio(["分かりません。"] * 40)
+        view = await self.finished_job("digest", SILENT, seconds=20)
+        self.assertEqual((view["error"], len(view["plan"]["cuts"])), (None, 5))
+        self.assertTrue(any("画の評価を読み取れなかった" in w and "仮の案" in w for w in view["warnings"]))
+
+    async def test_changing_ones_mind_about_the_transcript(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        job, cuts = view["id"], [(c["start"], c["end"]) for c in view["plan"]["cuts"]]
+        for wanted, kinds in ((False, {"silence"}), (True, {"speech", "silence"})):
+            self.jobs.configure(job, {"params": {"use_transcript": wanted}})
+            self.jobs.start(job, by_hand=True)
+            await self.jobs._tasks[job]
+            view = self.jobs.view(job)
+            self.assertEqual((view["heard"], {x["kind"] for x in view["lines"]}), (wanted, kinds))
+            self.assertEqual([(c["start"], c["end"]) for c in view["plan"]["cuts"]], cuts, "the cuts stay where they were")
 
     async def test_a_second_run_can_be_undone_and_keeps_the_timeline_on_record(self):
         self.studio()
@@ -140,7 +180,7 @@ class DigestTest(StudioCase):
         job, cuts = view["id"], view["plan"]["cuts"]
         self.jobs.start(job)
         await self.jobs._tasks[job]
-        self.assertTrue(any("文字起こしがありません" in w for w in self.jobs.view(job)["warnings"]), "said every time")
+        self.assertFalse(self.jobs.view(job)["heard"])
         clip = self.source(SILENT)
         clip.script = [("A", "いま文字起こしをしました。", 1.0), ("", "", 6.0), ("A", "二つ目の話です。", 1.0)]
         self.jobs.start(job, by_hand=True)
@@ -322,6 +362,13 @@ class SortingTest(StudioCase):
         for block in dropped_silence(view):
             self.assertIsNotNone(block["picture"], block)
 
+    async def test_neither_words_nor_pictures_leave_everything_open(self):
+        for vision, params in ((False, {}), (True, {"use_vision": False})):
+            self.studio(vision=vision)
+            view = await self.finished_job("sort", INTERVIEW, use_transcript=False, **params)
+            self.assertEqual((view["error"], view["heard"], {b["stage"] for b in view["blocks"]}, self.fake.requests), (None, False, {"check"}, []))
+            self.assertEqual([w for w in view["warnings"] if "見分けていません" in w], view["warnings"])
+
     async def test_a_clip_without_speech_is_judged_by_its_pictures(self):
         self.studio()
         view = await self.finished_job("sort", "映像のみ_50p.mov")
@@ -431,6 +478,16 @@ class KeepingTest(StudioCase):
         view = await self.finished_job("digest")
         again = Jobs(self.api, self.llm, self.hub)
         self.assertEqual(again.view(view["id"])["plan"], self.jobs.view(view["id"])["plan"])
+
+    async def test_a_job_from_before_a_setting_existed(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        saved = self.jobs.get(view["id"])
+        del saved["params"]["use_transcript"], saved["heard"]
+        self.jobs.store.save(saved)
+        again = Jobs(self.api, self.llm, self.hub)
+        self.assertEqual((again.view(view["id"])["params"]["use_transcript"], again.view(view["id"])["heard"]), (True, True))
+        self.assertEqual(again.view(view["id"])["plan"], view["plan"])
 
     async def test_a_job_interrupted_by_closing_can_be_continued(self):
         self.studio()
