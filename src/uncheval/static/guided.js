@@ -114,20 +114,14 @@ function jobPage(area, kind, id, signal) {
         button("", () => job.undo(true), { icon: "undo", title: "元に戻す（Ctrl+Z）", kind: "quiet", disabled: busy || !view.can_undo }),
         button("", () => job.undo(false), { icon: "redo", title: "やり直す（Ctrl+Y）", kind: "quiet", disabled: busy || !view.can_redo }),
         button("消す", (event) => doing(event.currentTarget, remove), { icon: "trash", title: `この${NAME[kind]}を消す`, kind: "quiet", disabled: view.state === "building" }),
-        button("書き出す", (event) => openMenu(event.currentTarget, exports()), { icon: "open", kind: "menu-button", disabled: busy || !ready }),
-        button("", (event) => openMenu(event.currentTarget, others(busy)), { icon: "more", title: "その他の操作", kind: "quiet" }),
-        button(kind === "digest" ? "Resolve に作成" : "Resolve に確認用を作成", () => openBuild(job), { kind: "primary", disabled: busy || !ready })));
+        button("", (event) => openMenu(event.currentTarget, others(busy, ready)), { icon: "more", title: "その他の操作", kind: "quiet" }),
+        button("Resolve に反映", () => openBuild(job), { kind: "primary", disabled: busy || !ready })));
   }
 
-  const exports = () => [
-    { label: "CSV で書き出す", note: kind === "digest" ? "表計算や集計に。役割と理由も入ります" : "表計算や集計に。理由と確信度も入ります", run: () => save("csv") },
-    { label: "XML で書き出す", note: "Final Cut Pro 7 互換。Premiere など、ほかの編集ソフトに", run: () => save("xml") },
-    { label: "XML で Resolve に反映", note: "同じ内容の XML を読み込ませて、新しいタイムラインを作ります", run: () => openBuild(job, true) },
-  ];
-  async function save(type) {
+  async function save() {
     try {
-      const answer = await post(`/api/jobs/${id}/export`, { kind: type });
-      if (answer.saved) toast(`${answer.saved} に書き出しました。${answer.note}`, { kind: "ok" });
+      const answer = await post(`/api/jobs/${id}/export`);
+      if (answer.saved) toast(`${answer.saved} に書き出しました。`, { kind: "ok" });
       else if (answer.content) {
         const link = h("a", { href: URL.createObjectURL(new Blob([answer.content])), download: answer.name });
         link.click();
@@ -137,9 +131,10 @@ function jobPage(area, kind, id, signal) {
       failed(error);
     }
   }
-  const others = (busy) => [
+  const others = (busy, ready) => [
     { label: kind === "digest" ? "モデルに案を作り直してもらう" : "モデルにもう一度判定してもらう", note: kind === "digest" ? "いまの案には「元に戻す」で戻れます" : "自分で決めた所は残ります", disabled: busy, run: again },
     kind === "sort" && { label: "完成した編集と突き合わせる", note: "使ったカットを落としていないか調べます", disabled: busy || !view.blocks.length, run: () => compareDialog(job) },
+    { label: "CSV で書き出す", note: kind === "digest" ? "表計算や集計に。役割と理由も入ります" : "表計算や集計に。理由と確信度も入ります", disabled: busy || !ready, run: save },
   ];
   async function again() {
     if (kind === "digest" && view.plan.cuts.length && !(await ask({ title: "案を作り直します", text: "いまの案と、手で直した所が置き換わります。終わった後に「元に戻す」を押すと、いまの案に戻れます。", yes: "作り直す" }))) return;

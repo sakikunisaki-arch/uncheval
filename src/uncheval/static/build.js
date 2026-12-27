@@ -6,15 +6,14 @@ import { api, post } from "./store.js";
 
 const rows = (list) => h("dl", { class: "facts" }, list.map((row) => [h("dt", {}, row.label), h("dd", {}, row.value)]));
 
-/** `byXml`: Resolve reads the same XML that can be exported. */
-export function openBuild(job, byXml = false) {
+export function openBuild(job) {
   const { id, kind, view } = job;
   const params = view.params;
-  let scope = byXml ? "xml" : "review";
+  let scope = "review";
   let shown = null;
   let latest = 0;
   const summary = h("div", { class: "build-shown", "aria-live": "polite" });
-  const accept = button("作成する", (event) => doing(event.currentTarget, create), { kind: "primary", disabled: true });
+  const accept = button("反映する", (event) => doing(event.currentTarget, create), { kind: "primary", disabled: true });
 
   async function refresh(change) {
     const turn = ++latest;
@@ -62,11 +61,11 @@ export function openBuild(job, byXml = false) {
   ].map(([key, label, note]) => h("label", { class: "choice" }, h("input", { type: "radio", name: "scope", value: key, checked: key === scope, onchange: () => ((scope = key), refresh()) }), h("span", {}, label, h("small", {}, note)))));
 
   const dialog = openDialog({
-    title: byXml ? "XML で Resolve に反映" : "Resolve に新しいタイムラインを作成",
+    title: "Resolve に反映",
     wide: true,
     body: h("div", { class: "build" },
-      h("div", { class: "stack" }, byXml && h("p", {}, `書き出すのと同じ内容の XML を Resolve に読み込ませて、新しいタイムラインを作ります。${kind === "sort" ? "外す候補は除いて並べます。" : ""}`), kind === "sort" && !byXml && kinds, field("名前", name), field("設定", format.el), field("開始タイムコード", start),
-        kind === "digest" && !byXml && [field("音声", sound), number("crossfade_seconds", "音のつなぎ", "編集点ごとの短いクロスフェード。0 で付けません。"), number("fade_out_seconds", "末尾のフェードアウト")]),
+      h("div", { class: "stack" }, kind === "sort" && kinds, field("名前", name), field("設定", format.el), field("開始タイムコード", start),
+        kind === "digest" && [field("音声", sound), number("crossfade_seconds", "音のつなぎ", "編集点ごとの短いクロスフェード。0 で付けません。"), number("fade_out_seconds", "末尾のフェードアウト")]),
       summary),
     footer: [button("やめる", () => dialog.close()), accept],
   });
@@ -85,7 +84,7 @@ export function resultNotices(job) {
   const details = button("照合の内容", () => openDialog({ title: "予定と、Resolve から読み戻した数値", body: report(build), wide: true }), { small: true });
   const wrong = build.checks.filter((c) => !c.ok);
   const text = build.ok
-    ? `「${build.timeline.name}」を作成しました。Resolve から読み戻した数値は、${build.checks.length} 項目とも予定どおりです。${build.outdated ? "その後に内容が変わっています。反映するには、もう一度作成してください。" : "ライブ保存が有効だと自動保存されます。無効のときは、残すなら Resolve で保存してください。"}`
+    ? `「${build.timeline.name}」を作成しました。Resolve から読み戻した数値は、${build.checks.length} 項目とも予定どおりです。${build.outdated ? "その後に内容が変わっています。いまの内容にするには、もう一度「Resolve に反映」を押してください。" : "ライブ保存が有効だと自動保存されます。無効のときは、残すなら Resolve で保存してください。"}`
     : `「${build.timeline.name}」を作成しましたが、予定と違うところがあります（${wrong.map((c) => c.label).join("、")}）。`;
   return [...left, notice(build.ok ? "ok" : "error", text, [details, discard(build, "このタイムラインを削除")])];
 }

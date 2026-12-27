@@ -203,7 +203,7 @@ class Decision(BaseModel):
 
 
 class Scope(BaseModel):
-    scope: Literal["review", "short", "xml"] = "review"
+    scope: Literal["review", "short"] = "review"
     ticket: str = ""
 
 
@@ -213,10 +213,6 @@ class TimelineId(BaseModel):
 
 class Seconds(BaseModel):
     seconds: float
-
-
-class Kind(BaseModel):
-    kind: Literal["csv", "xml"]
 
 
 def create_app(token: str) -> FastAPI:
@@ -421,13 +417,13 @@ def create_app(token: str) -> FastAPI:
         return {"frames": await studio().jobs.frames(job_id, offsets, max(64, min(size, 1280)))}
 
     @app.post("/api/jobs/{job_id}/export")
-    async def export(job_id: str, body: Kind) -> dict[str, Any]:
+    async def export(job_id: str) -> dict[str, Any]:
         s = studio()
-        name, content, note = await s.jobs.export(job_id, body.kind)
+        name, content = s.jobs.export(job_id)
         if s.save_dialog is None:
-            return {"ok": True, "name": name, "content": content, "note": note}
+            return {"ok": True, "name": name, "content": content}
         path = await s.save_dialog(name, content.encode("utf-8"))
-        return {"ok": True, "saved": path, "cancelled": path is None, "note": note}
+        return {"ok": True, "saved": path, "cancelled": path is None}
 
     # chat
 

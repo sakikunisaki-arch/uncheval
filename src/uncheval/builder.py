@@ -3,15 +3,13 @@
 Order of work: photograph the project, create an empty timeline in the wanted format, check
 that Resolve made that format, place the cuts, join the sound, read everything back. A
 timeline that existed before is never opened for writing.
-
-Or, with build_from_xml, Resolve reads the cuts from a file, and the same comparison follows.
 """
 
 from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -106,8 +104,8 @@ def refusal(clip: Clip, fmt: Format) -> str:
     )
 
 
-def preview(cuts: list[Any], clip: Clip, fmt: Format, options: Options, existing: list[str], channels: list[int] | None = None) -> dict[str, Any]:
-    """What a build would change and what it leaves alone, before anything happens. `channels`: it goes through an XML with these."""
+def preview(cuts: list[Any], clip: Clip, fmt: Format, options: Options, existing: list[str]) -> dict[str, Any]:
+    """What a build would change and what it leaves alone, before anything happens."""
     errors, warnings = [], []
     if not cuts:
         errors.append("配置するカットがありません。")
@@ -149,11 +147,7 @@ def preview(cuts: list[Any], clip: Clip, fmt: Format, options: Options, existing
         {"label": "設定", "value": f"{fmt.label}、開始 {frames_to_tc(tc_to_frames(options.start_tc, fmt.rate, fmt.drop), fmt.rate, fmt.drop)}"},
         {"label": "映像", "value": f"V1 に {len(cuts)} カット、合計 {length_label(total, fmt.rate)}"},
     ]
-    if channels is not None:
-        if channels:
-            changes.append({"label": "音声", "value": f"{_names(channels)} を、チャンネルごとに1トラック"})
-        changes.append({"label": "入らないもの", "value": "音のクロスフェードとフェードアウト、色分け、マーカー"})
-    elif tracks:
+    if tracks:
         sound = "CH1・2 をステレオ1本にまとめる" if merge else f"素材のまま（{'、'.join(TRACKS.get(t, t) for t in tracks)}）"
         changes.append({"label": "音声", "value": sound})
         if fade and len(cuts) > 1:
@@ -178,10 +172,6 @@ def preview(cuts: list[Any], clip: Clip, fmt: Format, options: Options, existing
     return {"errors": errors, "warnings": warnings, "changes": changes, "keeps": keeps}
 
 
-def _names(channels: list[int]) -> str:
-    return "、".join(f"CH{n}" for n in channels)
-
-
 async def build(
     api: ResolveApi, project_id: str, clip: Clip, cuts: list[Any], fmt: Format, options: Options, progress: Progress, created: Callable[[dict[str, str]], None] = lambda timeline: None
 ) -> dict[str, Any]:
@@ -196,90 +186,37 @@ async def build(
         return await _build(api, project_id, clip, cuts, fmt, options, progress, created)
 
 
-async def build_from_xml(
-    api: ResolveApi, project_id: str, clip: Clip, cuts: list[Any], fmt: Format, options: Options, write: Callable[[Format], str], channels: list[int],
-    progress: Progress, created: Callable[[dict[str, str]], None] = lambda timeline: None,
-) -> dict[str, Any]:  # fmt: skip
-    """Let Resolve read the cuts from an XML and measure what became of them. Raises like build().
-
-    `write` makes the file for a given format, with an audio track for each of the `channels`.
-    """
-    if api.writing.locked():
-        progress("ほかの変更が終わるのを待っています")
-    async with api.writing:
-        if reason := refusal(clip, fmt):
-            raise BuildError(reason)
-        before, made, timeline = await _create(
-            api, project_id, fmt, options, progress, created, "XML を Resolve に読み込ませています", "XML を読み込んだ所で止まっています。",
-            api.import_timeline(project_id, options.name, fmt, write, clip.id),
-        )  # fmt: skip
-        try:
-            if channels:
-                progress("音声のチャンネルをつないでいます")
-                await api.write(scripts.BUILD_CONNECT, project_id=project_id, timeline_id=made["id"], name=made["name"], channels=channels)
-            progress("できあがりを測って確かめています")
-            placed = lay_out(cuts, clip, fmt, options.start_tc)
-            report = await measure(api, project_id, made["id"], clip, cuts, placed, fmt, before=before)
-            sounds = await api.run(scripts.SOUND_SOURCES, project_id=project_id, timeline_id=made["id"])
-        except ScriptFailure as exc:
-            raise BuildError(str(exc), timeline, uncertain=exc.uncertain) from exc
-        clips = [track["clips"] for track in report["audio"] if track["clips"]]
-        found = "、".join(f"{track['track']} に {track['clips']} カット" for track in report["audio"] if track["clips"]) or "なし"
-        report["checks"].append(_check("音声", f"{len(channels)} トラックに {len(cuts)} カットずつ" if channels else "なし", found, clips == [len(cuts)] * len(channels)))
-        if channels:
-            played = [[tuple(numbers) for numbers in track] for track in sounds if track]
-            shown = "、".join(" / ".join("・".join(f"CH{n}" if n else "つながっていません" for n in numbers) or "不明" for numbers in track) for track in played) or "なし"
-            report["checks"].append(_check("音声のチャンネル", _names(channels), shown, played == [[(n,)] for n in channels]))
-        added = made["added"]
-        report["checks"].append(_check("メディアプールの素材", "変化なし", "変化なし" if not added else f"{added:+d} 件", not added))
-        report["ok"] = all(c["ok"] for c in report["checks"]) and all(c["ok"] for c in report["cuts"])
-        return {**report, "timeline": {**timeline, "format": fmt.label}}
-
-
-async def _create(
-    api: ResolveApi, project_id: str, fmt: Format, options: Options, progress: Progress, created: Callable[[dict[str, str]], None], doing: str, stopped: str, make: Coroutine[Any, Any, dict[str, Any]]
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, str]]:
-    """The project as it was, what `make` made, and its id and name. Something in another format than wanted is removed again."""
-    try:
-        progress("いまの状態を記録しています")
-        before = await api.snapshot(project_id)
-        progress(doing)
-        try:
-            made = await make
-        except ScriptFailure as exc:
-            if not exc.uncertain:
-                raise BuildError(str(exc)) from exc
-            progress("作成されたかどうかを確かめています")
-            left, sure = await _left_over(api, project_id, options.name, before)
-            if not sure:
-                raise BuildError(f"{exc}\nタイムラインの一覧に「{options.name}」で始まる名前のものが作られていないか、確認してください。", uncertain=True) from exc
-            raise BuildError(f"{exc.reason}{stopped if left else 'タイムラインは作成されていません。'}", left) from exc
-    finally:
-        make.close()  # it may never have begun
-    timeline = {"id": made["id"], "name": made["name"]}
-    created(timeline)
-    if wrong := _format_differences(fmt, made["actual"]):
-        try:
-            answer = await api.write(scripts.DISCARD, project_id=project_id, timeline_id=made["id"], name=made["name"], back_to=before.get("current"))
-        except ScriptFailure as exc:
-            raise BuildError(str(exc), timeline, uncertain=exc.uncertain) from exc
-        end = "作りかけのタイムラインは削除しました。" if answer["deleted"] else "作りかけのタイムラインを削除できませんでした。"
-        raise BuildError(f"Resolve が指定と違う設定で作成したため、中止しました（{'、'.join(wrong)}）。{end}", None if answer["deleted"] else timeline)
-    return before, made, timeline
-
-
 async def _build(
     api: ResolveApi, project_id: str, clip: Clip, cuts: list[Any], fmt: Format, options: Options, progress: Progress, created: Callable[[dict[str, str]], None]
 ) -> dict[str, Any]:
     if reason := refusal(clip, fmt):
         raise BuildError(reason)
+    progress("いまの状態を記録しています")
+    before = await api.snapshot(project_id)
     tracks, merge = audio_plan(clip, options.audio)
-    before, made, timeline = await _create(
-        api, project_id, fmt, options, progress, created, "空のタイムラインを作成しています", "空のタイムラインを作った所で止まっています。",
-        api.create_timeline(project_id, options.name, fmt, options.start_tc, tracks),
-    )  # fmt: skip
+
+    progress("空のタイムラインを作成しています")
+    try:
+        made = await api.create_timeline(project_id, options.name, fmt, options.start_tc, tracks)
+    except ScriptFailure as exc:
+        if not exc.uncertain:
+            raise BuildError(str(exc)) from exc
+        progress("作成されたかどうかを確かめています")
+        left, sure = await _left_over(api, project_id, options.name, before)
+        if not sure:
+            raise BuildError(f"{exc}\nタイムラインの一覧に「{options.name}」で始まる名前のものが作られていないか、確認してください。", uncertain=True) from exc
+        raise BuildError(f"{exc.reason}{'空のタイムラインを作った所で止まっています。' if left else 'タイムラインは作成されていません。'}", left) from exc
+    timeline = {"id": made["id"], "name": made["name"]}
+    created(timeline)
     own = {"project_id": project_id, "timeline_id": made["id"], "name": made["name"]}
     try:
+        actual: Format | None = made["actual"]
+        wrong = _format_differences(fmt, actual)
+        if wrong:
+            gone = (await api.write(scripts.DISCARD, **own, back_to=before.get("current")))["deleted"]
+            end = "作りかけのタイムラインは削除しました。" if gone else "作りかけのタイムラインを削除できませんでした。"
+            raise BuildError(f"Resolve が指定と違う設定で作成したため、中止しました（{'、'.join(wrong)}）。{end}", None if gone else timeline)
+
         placed = lay_out(cuts, clip, fmt, options.start_tc)
         shift = round(made["start"]) - (placed[0].record if placed else 0)
         for place in placed:
@@ -441,7 +378,7 @@ async def measure(
         elif last >= cut.end:
             problems.append(f"素材を {last - cut.end + 1} フレーム長く使っています")
         if item.get("clip_id") != clip.id:
-            problems.append("別の素材が置かれています" if item.get("clip_id") else "素材につながっていません")
+            problems.append("別の素材が置かれています")
         rows.append(
             {
                 **row,
@@ -567,4 +504,4 @@ def used_ranges(timeline: dict[str, Any], clip: Clip) -> list[tuple[int, int]]:
     return out
 
 
-__all__ = ["BuildError", "Options", "build", "build_from_xml", "describe_timeline", "discard", "lay_out", "measure", "preview", "used_ranges"]
+__all__ = ["BuildError", "Options", "build", "describe_timeline", "discard", "lay_out", "measure", "preview", "used_ranges"]

@@ -53,9 +53,6 @@ def timelines():
         if t:
             yield t
 
-def pool_size():
-    return sum(len(f.GetClipList() or []) for f, _ in folders())
-
 def find_timeline(uid):
     for t in timelines():
         if t.GetUniqueId() == uid:
@@ -84,8 +81,7 @@ def about(t):
 
 PROPS = {"FPS": "fps", "Frames": "frames", "Start TC": "start_tc", "End TC": "end_tc", "Resolution": "resolution",
          "Drop frame": "drop", "Field Dominance": "field", "Enable Deinterlacing": "deinterlace",
-         "Audio Ch": "audio_channels", "Type": "type", "Video Codec": "codec", "Format": "container", "Usage": "usage", "Duration": "duration",
-         "File Path": "path", "Sample Rate": "sample_rate"}
+         "Audio Ch": "audio_channels", "Type": "type", "Video Codec": "codec", "Format": "container", "Usage": "usage", "Duration": "duration"}
 
 SHOWN = []
 def shown_fps():
@@ -345,7 +341,6 @@ result = fmt(project)
 
 #: The imported file has the size of the project, and the new timeline gets its own size afterwards.
 #: With another size in the file, Resolve changes the size of the project as well.
-#: With a "clip_id" the file has cuts from that clip. It is looked for in its own folder, and nothing is added to the media pool.
 BUILD_CREATE = r"""
 same_project()
 if A["name"] in [text(t.GetName()) for t in timelines()]:
@@ -354,11 +349,6 @@ if project.IsRenderingInProgress():
     raise Exception("STUDIO:RENDERING")
 before = project.GetSettings() or {}
 mp = project.GetMediaPool()
-places, material = [mp.GetRootFolder()], None
-if A["clip_id"]:
-    find_clips([A["clip_id"]])
-    places = [f for f, _ in folders() if A["clip_id"] in [c.GetUniqueId() for c in (f.GetClipList() or [])]]
-    material = pool_size()
 # While no timeline uses the project settings, Resolve gives the project the frame rate of the
 # imported file, and that cannot be changed back. An empty timeline stands in for the moment.
 stand_in = None
@@ -369,7 +359,7 @@ if not any(follows_project(t) for t in timelines()):
 known = set(t.GetUniqueId() for t in timelines())
 t = None
 try:
-    t = mp.ImportTimelineFromFile(A["path"], {"timelineName": A["name"], "importSourceClips": False, "sourceClipsFolders": places})
+    t = mp.ImportTimelineFromFile(A["path"], {"timelineName": A["name"], "importSourceClips": False, "sourceClipsFolders": [mp.GetRootFolder()]})
     if not t or t.GetUniqueId() in known:
         raise Exception("STUDIO:CREATE_FAILED")
     for key, value in A["own"]:
@@ -392,44 +382,7 @@ finally:
 d = about(t)
 d["audio_sub_type"] = text(t.GetTrackSubType("audio", 1)) if t.GetTrackCount("audio") else ""
 d["project_settings"] = restored
-d["added"] = pool_size() - material - 1 if A["clip_id"] else 0  # the timeline itself is in there, too
 result = d
-"""
-
-#: Resolve looks for the channel that an XML names only in the first audio track of the material. With
-#: two or more mono tracks, the second one and those behind it are connected to nothing (21.1.2).
-BUILD_CONNECT = r"""
-before = project.GetSettings() or {}
-t = own_timeline()
-connected = 0
-for i, n in enumerate(A["channels"], 1):
-    m = json.dumps({"track_mapping": {"1": {"channel_idx": [n], "mute": False, "type": "mono"}}})
-    for x in by_start(t, "audio", i):
-        try:
-            now = [k.get("channel_idx") for k in json.loads(x.GetSourceAudioChannelMapping() or "{}").get("track_mapping", {}).values()]
-        except Exception:
-            now = None
-        if now != [[n]] and x.GetMediaPoolItem() and x.SetSourceAudioChannelMapping(m):
-            connected += 1
-result = {"connected": connected, "project_settings": restore_project(before)}
-"""
-
-#: Which channels of the material each audio track plays.
-SOUND_SOURCES = r"""
-same_project()
-t = find_timeline(A["timeline_id"])
-out = []
-for i in range(1, (t.GetTrackCount("audio") or 0) + 1):
-    used = set()
-    for x in by_start(t, "audio", i):
-        try:
-            tracks_of_it = json.loads(x.GetSourceAudioChannelMapping() or "{}").get("track_mapping") or {}
-        except Exception:
-            tracks_of_it = {}
-        numbers = [int(n) for k in tracks_of_it.values() if not k.get("mute") for n in (k.get("channel_idx") or [])]
-        used.add(tuple(numbers))
-    out.append(sorted(used))
-result = out
 """
 
 BUILD_FILL = r"""

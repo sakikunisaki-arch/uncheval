@@ -416,7 +416,7 @@ class SortingTest(StudioCase):
         self.assertEqual((block["empty"], view["summary"]["remaining_frames"]), (True, clip.frames))
         self.assertEqual((block["source_in"], block["source_out"]), (clip.tc(line["cell_start"]), clip.tc(line["cell_end"])), "the place it is about")
         self.assertIn("外す候補のうち 1 か所は、前後ののりしろ", told[0])
-        self.assertIn("のりしろで埋まり、外れない", (await self.jobs.export(job, "csv"))[1])
+        self.assertIn("のりしろで埋まり、外れない", self.jobs.export(job)[1])
 
         view, block, told = await dropped(seconds / 4)
         self.assertEqual((block["empty"], [t for t in told if "のりしろ" in t]), (False, []))
@@ -648,13 +648,13 @@ class ExportTest(StudioCase):
         self.assertEqual(len(view["blocks"]), 1)
         spoken = [line["text"] for line in view["lines"] if line["text"]]
         self.assertGreater(len("".join(spoken)), 600)
-        text = (await self.jobs.export(view["id"], "csv"))[1]
+        text = self.jobs.export(view["id"])[1]
         self.assertEqual([part for part in spoken if part not in text], [])
 
     async def test_csv(self):
         self.studio()
         view = await self.finished_job("digest")
-        name, text, _ = await self.jobs.export(view["id"], "csv")
+        name, text = self.jobs.export(view["id"])
         self.assertTrue(name.endswith(".csv") and text.startswith("\ufeff"))
         rows = list(csv.reader(io.StringIO(text[1:])))
         self.assertEqual(len(rows), 1 + len(view["plan"]["cuts"]))

@@ -121,21 +121,6 @@ class Clip:
         return bool(self._sounds) or silent
 
     @property
-    def file_channels(self) -> int:
-        """How many audio channels its own file has."""
-        count = (self.raw.get("audio_mapping") or {}).get("embedded_audio_channels")
-        told = str(self.raw.get("audio_channels") or "").strip()
-        return int(count if count is not None else told if told.isdigit() else 0)
-
-    @property
-    def heard(self) -> list[int]:
-        """Channels of its own file that sound, track by track. Those of linked sound files are numbered behind them, and left out."""
-        if not self._sounds:
-            return list(range(1, self.file_channels + 1))
-        numbers = [int(n or 0) for track in self._sounds if not track.get("mute") for n in track.get("channel_idx") or []]
-        return [n for n in numbers if 0 < n <= self.file_channels]
-
-    @property
     def marked(self) -> bool:
         """Whether it has an In or Out point."""
         return any((self.raw.get("marks") or {}).values())
@@ -422,14 +407,6 @@ class ResolveApi:
     # -- writing (new timelines of this app only) --------------------------------------------
 
     async def create_timeline(self, project_id: str, name: str, fmt: Format, start_tc: str, audio_tracks: list[str]) -> dict[str, Any]:
-        """An empty one."""
-        return await self._import(project_id, name, fmt, lambda shape: empty_timeline_xml(name, shape, start_tc), audio_tracks=audio_tracks)
-
-    async def import_timeline(self, project_id: str, name: str, fmt: Format, write: Callable[[Format], str], clip_id: str) -> dict[str, Any]:
-        """One with cuts from this clip. `write` makes the file for a given format."""
-        return await self._import(project_id, name, fmt, write, clip_id=clip_id)
-
-    async def _import(self, project_id: str, name: str, fmt: Format, write: Callable[[Format], str], *, audio_tracks: Sequence[str] = (), clip_id: str = "") -> dict[str, Any]:
         project = format_of_timeline(await self.run(scripts.PROJECT_FORMAT, project_id=project_id))
         in_file = replace(fmt, width=project.width, height=project.height) if project else fmt
         own = [
@@ -440,10 +417,10 @@ class ResolveApi:
         ]
         # The script engine has no file access of its own, but Resolve reads the import file.
         with tempfile.TemporaryDirectory(prefix="uncheval-") as folder:
-            path = Path(folder) / "timeline.xml"
-            path.write_text(write(in_file), encoding="utf-8")
+            path = Path(folder) / "empty.xml"
+            path.write_text(empty_timeline_xml(name, in_file, start_tc), encoding="utf-8")
             raw = await self.write(
-                scripts.BUILD_CREATE, project_id=project_id, name=name, path=path.as_posix(), own=own, stand_in=stand_in_name(name), audio_tracks=list(audio_tracks), clip_id=clip_id
+                scripts.BUILD_CREATE, project_id=project_id, name=name, path=path.as_posix(), own=own, stand_in=stand_in_name(name), audio_tracks=audio_tracks
             )
         return {**raw, "actual": format_of_timeline(raw["format"])}
 

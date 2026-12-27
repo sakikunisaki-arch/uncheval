@@ -29,7 +29,6 @@ from .mcp_bridge import ScriptFailure
 from .resolve_api import Clip, ResolveApi
 from .timecode import Format, frames_to_tc, length_label, length_words, tc_to_frames
 from .transcript import Line, build_lines, line_for_model, lines_without_transcript, longest_silences
-from .xmeml import timeline_xml
 
 log = logging.getLogger(__name__)
 
@@ -38,8 +37,6 @@ PICTURES_PER_QUESTION = 6
 PICTURES_PER_RUN = 96
 #: What every stored job has. A file without them is damaged or from another version.
 JOB_FIELDS = {"id", "kind", "title", "created", "updated", "state", "project", "clip", "clip_raw", "params", "format", "start_tc", "name", "lines", "warnings", "build", "leftovers"}
-#: How Resolve writes the place of a film that is a folder full of pictures: shot_[0001-0240].dpx
-NUMBERED_STILLS = re.compile(r"\[\d+-\d+\]\.(?:dpx|exr|tiff?|png|jpe?g|tga|dng|cin|bmp|jp2)$", re.IGNORECASE)
 CLOSED_WHILE_BUILDING = "タイムラインの作成中に終了しました。途中まで実行済みの可能性があります。Resolve に作りかけが残っていないか確認してください。"
 NOT_LOOKED = "画は確認していません。発話だけで判定しています（発話のない区間は「要確認」に入れています）。"
 NOTHING_KNOWN = "話の内容も画も見ていないため、見分けていません。すべて「要確認」に入れています。"
@@ -763,18 +760,17 @@ class Jobs:
     # -- building ---------------------------------------------------------------------------------
 
     def _build_input(self, job: dict[str, Any], scope: str) -> tuple[list[Any], builder.Options]:
-        """`scope`: "review" has everything. "short" is without the dropped blocks, and "xml" as well, with straight cuts only."""
         params, clip = job["params"], self._clip(job)
         if job["kind"] == "digest":
-            fades = (params["crossfade_seconds"], params["fade_out_seconds"]) if scope != "xml" else (0.0, 0.0)
-            return list(self._cuts(job)), builder.Options(job["name"], job["start_tc"], params["audio"], *fades)
+            options = builder.Options(job["name"], job["start_tc"], params["audio"], params["crossfade_seconds"], params["fade_out_seconds"])
+            return list(self._cuts(job)), options
         colors = {"keep": "Teal", "check": "Yellow", "drop": "Brown"}
         markers = {"check": "Yellow", "drop": "Red"}
         cuts: list[Any] = []
         marks: list[dict[str, Any]] = []
         blocks = self._blocks(job)
         for block, (a, b) in zip(blocks, sorting.effective_ranges(blocks, params, clip), strict=True):
-            if b <= a or (scope != "review" and block.stage == "drop"):
+            if b <= a or (scope == "short" and block.stage == "drop"):
                 continue
             cuts.append(_Span(a, b))
             mark: dict[str, Any] = {"color": colors[block.stage], "disable": block.stage == "drop"}
@@ -782,7 +778,7 @@ class Jobs:
                 name, more = block.label()
                 mark["marker"] = {"color": markers[block.stage], "name": name[:80], "note": "\n".join([f"素材 {clip.tc(a)} – {clip.tc(b)}", *more])[:300]}
             marks.append(mark)
-        return cuts, builder.Options(job["name"], job["start_tc"], "auto", 0.0, 0.0, marks if scope != "xml" else [])
+        return cuts, builder.Options(job["name"], job["start_tc"], "auto", 0.0, 0.0, marks)
 
     def _ticket(self, job: dict[str, Any], scope: str) -> str:
         """Fingerprint of exactly what was shown for approval."""
@@ -799,10 +795,8 @@ class Jobs:
         job = self._editable(job_id)
         cuts, options = self._build_input(job, scope)
         names = [t["name"] for t in (await self.api.timelines(job["project"]["id"]))["timelines"]]
-        clip = await self._with_file(job) if scope == "xml" else self._clip(job)
-        shown = builder.preview(cuts, clip, self._format(job), options, names, self._channels(clip, options) if scope == "xml" else None)
-        if scope == "xml" and (missing := self._missing_sound(clip)):
-            shown["warnings"].append(missing)
+        clip = self._clip(job)
+        shown = builder.preview(cuts, clip, self._format(job), options, names)
         if job["kind"] == "digest" and cuts:
             plan = digest.describe(cuts, self._target(job), clip, self._format(job), job["start_tc"])
             if off := plan["difference"]:
@@ -837,14 +831,7 @@ class Jobs:
         try:
             async with self._queue:
                 opened = (await self.api.refresh() or {}).get("timeline") or {}
-                clip, fmt = self._clip(job), self._format(job)
-                what = (self.api, job["project"]["id"], clip, cuts, fmt, options)
-                if scope == "xml":
-                    channels = self._channels(clip, options)
-                    write = lambda shape: timeline_xml(options.name, clip, cuts, shape, options.start_tc, channels, for_resolve=True)  # noqa: E731
-                    report = await builder.build_from_xml(*what, write, channels, lambda label: self._step(job, label), created)
-                else:
-                    report = await builder.build(*what, lambda label: self._step(job, label), created)
+                report = await builder.build(self.api, job["project"]["id"], self._clip(job), cuts, self._format(job), options, lambda label: self._step(job, label), created)
             job["build"] = {**report, "at": time.time(), "scope": scope, "content": self._content(job, scope), "previous_timeline": opened.get("id")}
             job["leftovers"] = known
             job["name"] = self._default_name(job)
@@ -890,15 +877,11 @@ class Jobs:
         job = self.get(job_id)
         return await self.api.frames(job["project"]["id"], self._clip(job), offsets, size)
 
-    async def export(self, job_id: str, kind: str) -> tuple[str, str, str]:
-        """File name and content of a CSV, or of an XML for other editing software, and what is missing in it."""
+    def export(self, job_id: str) -> tuple[str, str]:
+        """File name and content of a CSV."""
         job = self.get(job_id)
         stem = re.sub(r'[\\/:*?"<>|]', "_", job["name"] or job["title"])
-        if kind == "csv":
-            return f"{stem}.csv", self._csv(job), ""
-        if kind == "xml":
-            return f"{stem}.xml", *await self._xml(job)
-        raise JobError("書き出しの形式が正しくありません。")
+        return f"{stem}.csv", self._csv(job)
 
     def _csv(self, job: dict[str, Any]) -> str:
         view = self.view(job["id"])
@@ -921,41 +904,6 @@ class Jobs:
                      b["why"], b["note"] or ("のりしろで埋まり、外れない" if b["empty"] else ""), "" if b["picture"] is None else b["picture"], "" if b["text_strength"] is None else b["text_strength"], b["text"], b["twin"]]
                 )  # fmt: skip
         return "\ufeff" + out.getvalue()  # Excel needs the mark to read Japanese
-
-    async def _xml(self, job: dict[str, Any]) -> tuple[str, str]:
-        """The cuts as a timeline. Dropped blocks are left out."""
-        cuts, options = self._build_input(job, "xml")
-        if not cuts:
-            raise JobError("書き出すカットがありません。")
-        clip, fmt = await self._with_file(job), self._format(job)
-        if reason := builder.refusal(clip, fmt):
-            raise JobError(reason)
-        return timeline_xml(options.name or job["title"], clip, cuts, fmt, options.start_tc, self._channels(clip, options)), self._missing_sound(clip)
-
-    @staticmethod
-    def _channels(clip: Clip, options: builder.Options) -> list[int]:
-        """Channels of the file that go into an XML."""
-        return clip.heard[:2] if builder.audio_plan(clip, options.audio)[1] else clip.heard
-
-    @staticmethod
-    def _missing_sound(clip: Clip) -> str:
-        linked = (clip.raw.get("audio_mapping") or {}).get("linked_audio")
-        return "音声は、映像のファイルに入っているものだけです。リンクした別の音声ファイルは入っていません。" if linked else ""
-
-    async def _with_file(self, job: dict[str, Any]) -> Clip:
-        """The clip with the place of its file. Jobs from before the XML export have to look it up."""
-        if not job["clip_raw"].get("path"):
-            try:
-                now = await self.api.clip(job["project"]["id"], job["clip"]["id"])
-            except ScriptFailure as exc:
-                raise JobError(f"XML に書く素材のファイルの場所を、Resolve から読み取れませんでした。{exc}") from exc
-            job["clip_raw"] |= {key: now.raw.get(key) for key in ("path", "sample_rate")}
-            self.store.save(job)
-        clip = self._clip(job)
-        path = clip.raw["path"]
-        if not path or NUMBERED_STILLS.search(path):
-            raise JobError("この素材は1つの映像ファイルではない（複合クリップ、連番の画像など）ため、XML にできません。CSV で書き出すか、Resolve に直接作成してください。")
-        return clip
 
 
 def _read_pictures(answer: Any, count: int) -> dict[int, dict[str, Any]]:
