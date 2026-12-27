@@ -77,7 +77,7 @@ class Reply:
         """What helps against an answer that was cut off."""
         if self.limit >= MAX_ANSWER_TOKENS:
             return tr("思考（reasoning）を短くする設定にするか、別のモデルを試してください。")
-        return tr("モデルの文脈長を増やして読み込み直すか、思考（reasoning）を短くする設定にしてください。")
+        return tr("コンテキスト長を増やすか、思考（reasoning）を短くする設定にしてください。コンテキスト長は、モデルを読み込むときの値と、「設定」→「モデル」の値の、短い方になります。")
 
 
 def estimate_tokens(value: Any) -> int:
@@ -232,7 +232,9 @@ class LLMClient:
         raise LLMError("choose", tr("読み込まれているモデルがありません。LM Studio などで読み込むか、使うモデルを設定で選んでください。"))
 
     def context_of(self, model: ModelInfo) -> int:
-        return self._config().llm_context_tokens or model.context or DEFAULT_CONTEXT
+        """The setting, but never more than the model was loaded with."""
+        known = [n for n in (self._config().llm_context_tokens, model.context) if n]
+        return min(known, default=DEFAULT_CONTEXT)
 
     def sees_pictures(self, model: ModelInfo) -> bool:
         choice = self._config().llm_vision
@@ -256,7 +258,7 @@ class LLMClient:
         if room < MIN_ANSWER_TOKENS:
             raise LLMError(
                 "context",
-                tr("モデルの文脈長（{0:,} トークン）に入りきりません（必要量の目安 {1:,}）。文脈長を増やして読み込み直すか、会話を新しくしてください。", self.context_of(model), used),
+                tr("コンテキスト長（{0:,} トークン）に入りきりません（必要量の目安 {1:,}）。コンテキスト長を増やすか、会話を新しくしてください。コンテキスト長は、モデルを読み込むときの値と、「設定」→「モデル」の値の、短い方になります。", self.context_of(model), used),
             )
         payload: dict[str, Any] = {
             "model": model.id,
@@ -569,7 +571,7 @@ def _status_error(status: int, body: str, base: str) -> LLMError:
     if status in (401, 403):
         return LLMError("auth", tr("LLM サーバーが API トークンを求めています。設定の「API トークン」に貼り付けてください。"))
     if "context" in lowered and re.search(r"exceed|overflow|length|too (long|large)|greater|n_ctx|size", lowered):
-        return LLMError("context", tr("モデルの文脈長を超えました。文脈長を増やして読み込み直すか、会話を新しくしてください。（{0}）", detail))
+        return LLMError("context", tr("モデルのコンテキスト長を超えました。コンテキスト長を増やして読み込み直すか、会話を新しくしてください。（{0}）", detail))
     if status == 404:
         return LLMError("not_found", tr("{0} に、チャットの機能かモデルが見つかりません。接続先とモデルを確認してください。（{1}）", base, detail))
     if status in (400, 422):

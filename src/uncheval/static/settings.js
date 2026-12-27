@@ -73,8 +73,8 @@ function model(body, signal) {
     if (saved && !rows.some(([id]) => id === saved)) rows.unshift([saved, t`${saved}　一覧にありません`]);
     if (llm?.error?.code === "external") allow.hidden = false;
     if (document.activeElement !== pick) show(pick, options([["", t("読み込み済みのモデルを使う")], ...rows], saved));
-    show(answer, !llm ? null : llm.error ? modelProblem(llm) : notice("ok", t`${llm.current.name || llm.current.id} を使えます。文脈の長さ ${llm.context.toLocaleString()} トークン${llm.context_known ? "" : t("（推定）")}、画像は${llm.vision ? t("読めます") : t("読めません")}。`),
-      llm?.current && llm.context < 16000 ? notice("warn", t("文脈の長さが短めです。16,000 トークン以上で読み込むと、途中で止まりにくくなります。")) : null);
+    show(answer, !llm ? null : llm.error ? modelProblem(llm) : notice("ok", t`${llm.current.name || llm.current.id} を使えます。コンテキスト長 ${llm.context.toLocaleString()} トークン${llm.context_known ? "" : t("（推定）")}、画像は${llm.vision ? t("読めます") : t("読めません")}。`),
+      llm?.current && llm.context < 16000 ? notice("warn", t("コンテキスト長が短めです。16,000 トークン以上で読み込むと、途中で止まりにくくなります。")) : null);
   }
   const save = button(t("保存して接続を確かめる"), (event) => doing(event.currentTarget, async () => {
     const changes = { llm_base_url: url.value, llm_model: moved() ? "" : pick.value, llm_context_tokens: Number(context.value) || 0, llm_vision: vision.value, llm_first_token_timeout: Number(wait.value), temperature: Number(heat.value), allow_external_llm: !allow.hidden && allow.box.checked };
@@ -92,7 +92,7 @@ function model(body, signal) {
     field(t("API トークン"), h("span", { class: "row" }, key, forget), t("LM Studio の Developer 画面で認証を有効にしている場合に必要です。")),
     field(t("モデル"), pick),
     folded(t("細かい設定"),
-      field(t("文脈の長さ"), h("span", { class: "row" }, context, t("トークン")), t("空欄なら、サーバーが知らせる値を使います。")),
+      field(t("コンテキスト長"), h("span", { class: "row" }, context, t("トークン")), t("モデルがこれより短い長さで読み込まれているときは、その長さに合わせます。空欄なら、サーバーが知らせる値を使います。")),
       field(t("画像"), vision),
       field(t("最初の応答を待つ時間"), h("span", { class: "row" }, wait, t("秒"))),
       field(t("ばらつき（temperature）"), heat, t("低いほど、毎回同じような答えになります。"))),

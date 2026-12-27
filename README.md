@@ -56,6 +56,7 @@ Open "Settings" at the top right (Ctrl + ,).
 1. **Language** — Choose English or 日本語 for the window. The instructions to the model, the reasons, the summary and the markers are in this language too. The language spoken in the program is chosen separately when you start a job.
 2. **Model** — If authentication is turned on in LM Studio, paste the API token. Choose the model and press "Save and check the connection".
    If you choose no model, the loaded one is used. The app never loads a model by itself.
+   "Context length" under "Details" is 16,384 tokens at first. If you loaded the model with a longer one, increase it here too to make use of it. If the model has a shorter one, that is used.
 3. **Connection to Resolve** — If it is connected, there is nothing to do.
 4. **System prompt** (optional) — Write what the model should always keep to, separately for the digest, for sorting and for the chat. It is added to the built-in instructions, which you can read there, and is used from the next job on. What is meant for one job only goes under "Notes for the model" of that job. If the two disagree, the notes win.
 
@@ -249,7 +250,7 @@ Conversations of the chat are not kept. They are gone when you close the window.
 | A token is needed | Paste the token issued on the Developer page of LM Studio into "Settings" → "Model". |
 | No model can be chosen | Load a model in LM Studio and start the server. |
 | An unfinished timeline is left | Press "Delete the unfinished one". If there is no button, check the name in the list of timelines in Resolve and delete it if you do not need it. |
-| It stops on the way, or answers are cut off | Set the context length to 16,000 tokens or more and load the model again. |
+| It stops on the way, or answers are cut off | Set the context length to 16,000 tokens or more and load the model again. Also check "Context length" in "Settings" → "Model" → "Details". |
 | It belongs to another project | A job is tied to the project it was made in. Open that project in Resolve. |
 
 ## For developers

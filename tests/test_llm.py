@@ -6,7 +6,7 @@ import httpx
 import uvicorn
 
 from uncheval.config import AppConfig
-from uncheval.llm import MAX_ANSWER_TOKENS, LLMClient, LLMError, ThinkSplitter, _merge_call, parse_json, text_tool_calls
+from uncheval.llm import DEFAULT_CONTEXT, MAX_ANSWER_TOKENS, LLMClient, LLMError, ThinkSplitter, _merge_call, parse_json, text_tool_calls
 
 from .fakes.llm_server import FakeLLM
 
@@ -58,6 +58,13 @@ class ModelChoiceTest(LLMCase):
         self.assertLess(fake.requests[0]["max_tokens"], 4096)
 
 
+    async def test_the_setting_counts_unless_the_model_was_loaded_with_less(self):
+        self.assertEqual(AppConfig().llm_context_tokens, 16384)
+        for setting, loaded, native, expected in ((16384, 32768, True, 16384), (16384, 4096, True, 4096), (0, 32768, True, 32768), (16384, 0, False, 16384), (0, 0, False, DEFAULT_CONTEXT)):
+            client = self.client(FakeLLM(context=loaded, native=native, others=False), llm_context_tokens=setting)
+            self.assertEqual(client.context_of(await client.current_model()), expected, (setting, loaded, native))
+
+
 class ErrorsTest(LLMCase):
     async def test_token(self):
         await self.assertFails("auth", self.client(FakeLLM(token="abc")).chat(ASK), "API トークン")
@@ -95,10 +102,10 @@ class AnswerTest(LLMCase):
 
     async def test_cut_off_answers_say_what_helps(self):
         short = await self.client(FakeLLM([{"text": "途中", "finish": "length"}], context=8192)).chat(ASK)
-        roomy = await self.client(FakeLLM([{"text": "途中", "finish": "length"}], context=100_000)).chat(ASK)
+        roomy = await self.client(FakeLLM([{"text": "途中", "finish": "length"}], context=100_000), llm_context_tokens=100_000).chat(ASK)
         self.assertTrue(short.cut_off and roomy.cut_off)
-        self.assertIn("文脈長", short.advice)
-        self.assertNotIn("文脈長", roomy.advice)
+        self.assertIn("コンテキスト長", short.advice)
+        self.assertNotIn("コンテキスト長", roomy.advice)
         self.assertEqual(roomy.limit, MAX_ANSWER_TOKENS)
 
     async def test_json_is_repaired_or_asked_for_again(self):

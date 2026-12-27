@@ -110,8 +110,8 @@ class AppConfig(BaseModel):
     llm_api_key: str = ""
     llm_model: str = ""
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
-    #: 0 = ask the server, and fall back to a cautious guess.
-    llm_context_tokens: int = Field(default=0, ge=0, le=2_000_000)
+    #: A model that was loaded with less counts with less. 0 = ask the server, and fall back to a cautious guess.
+    llm_context_tokens: int = Field(default=16384, ge=0, le=2_000_000)
     llm_first_token_timeout: int = Field(default=600, ge=10, le=7200)
     llm_vision: Literal["auto", "on", "off"] = "auto"
     #: Programme material leaves this computer / network only when the user turned this on.

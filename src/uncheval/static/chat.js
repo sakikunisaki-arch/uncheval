@@ -49,7 +49,7 @@ export function chatPage(root, signal) {
     const problem = app.llm?.error;
     const share = context?.limit ? Math.min(100, Math.round((context.used / context.limit) * 100)) : 0;
     redraw(bar,
-      share ? h("span", { class: `context-use ${share > 75 ? "caution" : ""}`, title: t`文脈 ${context.used.toLocaleString()} / ${context.limit.toLocaleString()} トークン。いっぱいになると、古いやり取りから省略します。` }, h("i", { class: "meter" }, h("i", { css: { width: `${share}%` } })), t`文脈 ${share}%`) : null,
+      share ? h("span", { class: `context-use ${share > 75 ? "caution" : ""}`, title: t`コンテキスト ${context.used.toLocaleString()} / ${context.limit.toLocaleString()} トークン。いっぱいになると、古いやり取りから省略します。` }, h("i", { class: "meter" }, h("i", { css: { width: `${share}%` } })), t`コンテキスト ${share}%`) : null,
       problem ? h("span", { class: "caution" }, problem.message, " ", h("a", { href: "#/settings/model" }, t("モデルの設定"))) : h("span", { class: "quiet" }, t("Shift+Enter で改行")),
       h("span", { class: "grow" }),
       entries.length ? button(t("新しい会話"), async (event) => {

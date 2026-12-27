@@ -80,7 +80,7 @@ function modelPanel(close, draw) {
     h("h2", {}, t("モデル")),
     llm?.error ? modelProblem(llm) : null,
     llm?.models.length ? pick : null,
-    llm?.current ? h("dl", { class: "facts" }, row(t("文脈の長さ"), t`${llm.context.toLocaleString()} トークン${llm.context_known ? "" : t("（推定）")}`), row(t("画像"), llm.vision ? t("読める") : t("読めない")), row(t("接続先"), llm.url)) : null,
+    llm?.current ? h("dl", { class: "facts" }, row(t("コンテキスト長"), t`${llm.context.toLocaleString()} トークン${llm.context_known ? "" : t("（推定）")}`), row(t("画像"), llm.vision ? t("読める") : t("読めない")), row(t("接続先"), llm.url)) : null,
     h("div", { class: "row" }, button(t("確認し直す"), (event) => doing(event.currentTarget, async () => (await checkModel(true), draw())), { small: true }), h("a", { class: "btn small quiet", href: "#/settings/model", onclick: close }, t("モデルの設定"))),
   ];
 }
