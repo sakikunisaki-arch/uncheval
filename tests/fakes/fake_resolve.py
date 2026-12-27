@@ -355,7 +355,10 @@ class Timeline:
     def GetEndFrame(self): return max([x.end for t in self.everything for x in t], default=self.first)
     def GetStartTimecode(self): return frames_to_tc(self.first, self.rate, self.GetSettings().get("timelineDropFrameTimecode") == "1")
     def GetTrackCount(self, kind): return len(self._tracks(kind))
-    def GetItemListInTrack(self, kind, index): return list(self._tracks(kind)[index - 1]) if 0 < index <= len(self._tracks(kind)) else []
+    def GetItemListInTrack(self, kind, index):
+        if 0 < index <= len(self._tracks(kind)):
+            return list(self._tracks(kind)[index - 1]) or None
+        return None
     def GetTrackSubType(self, kind, index): return self.audio_types[index - 1] if kind == "audio" and 0 < index <= len(self.audio_types) else ""
     def GetMarkers(self): return dict(self.markers)
     def GetIsTrackLocked(self, kind, index): return self.is_locked(self._tracks(kind)[index - 1])

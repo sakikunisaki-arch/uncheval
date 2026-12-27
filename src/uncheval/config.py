@@ -156,7 +156,7 @@ class AppConfig(BaseModel):
         """The tool server of the chat."""
         command = self.mcp_command.strip()
         program = Program(command, self.mcp_args) if command else find_neighbour()
-        return replace(program, env={**detect_default_resolve_env(), **self.mcp_env}) if program.command else program
+        return replace(program, env={**detect_default_resolve_env(), "RESOLVE_MCP_ALLOW_WRITE": "1", **self.mcp_env}) if program.command else program
 
     def public_dict(self) -> dict[str, Any]:
         """Settings for the screen. Secrets are reported as set / not set, never as values."""

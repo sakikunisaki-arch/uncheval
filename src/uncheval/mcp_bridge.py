@@ -305,8 +305,9 @@ def read_result(raw: Any) -> ToolResult:
             images.append({"mime": part.mime_type or "image/png", "data": part.data})
     text = "\n".join(texts).strip()
     data: Any = _unwrap(_parse(text))
-    if data in ("", None) and raw.structured_content is not None:
-        data = raw.structured_content
+    structured = getattr(raw, "structured_content", None)
+    if structured is not None and (data in ("", None) or isinstance(structured, dict) and structured.get("uncertain") is True):
+        data = structured
 
     error = ""
     if raw.is_error:
@@ -316,7 +317,8 @@ def read_result(raw: Any) -> ToolResult:
             error = error_text(data) or tr("失敗しました（理由は返されていません）。")
         elif data.get("error") and data.get("ok") is not True:
             error = error_text(data)
-    return ToolResult(ok=not error, data=data, error=error, images=images)
+    uncertain = isinstance(data, dict) and data.get("uncertain") is True
+    return ToolResult(ok=not error and not uncertain, data=data, error=error, images=images, uncertain=uncertain)
 
 
 def _parse(text: str) -> Any:

@@ -30,7 +30,7 @@ The window is in **English or Japanese**. A new installation starts in English.
 | uv | Sets up the parts. Install it first, as described in the [official guide](https://docs.astral.sh/uv/). Python 3.12 is used; uv gets it if you do not have it. |
 | WebView2 Runtime | Shows the window. It comes with Windows 11. |
 | Transcription | Turns the audio into text. An NVIDIA GPU with 6.5 GB or more of free memory makes it faster. Without one it runs on the CPU, and so it does on a Mac. The parts and the model need about 5 GB of disk space. See "[Transcription](#transcription)". |
-| sibling MCP server (`UnCheval-DaVinci-MCP-Server` 0.2) | Needed for placing, moving, trimming and deleting clips in the chat. It is not part of this repository. Put it next to this folder. The app starts without it, and everything else works. |
+| sibling MCP server (`UnCheval-DaVinci-MCP-Server` 0.3.0) | Chat starts this server with write access by default (`RESOLVE_MCP_ALLOW_WRITE=1`). Set it to `"0"` in `mcp_env` to request read-only access on a compatible server. Needed for placing, moving, trimming and deleting clips in the chat. It is not part of this repository. Put it next to this folder. The app starts without it, and everything else works. |
 
 The first start needs an internet connection to download the parts.
 
@@ -109,10 +109,11 @@ Ask for edits of the open timeline in your own words, such as "Delete the second
 - **Stills** are not placed or moved from the chat, because this could not be checked with the real Resolve. Do it in Resolve. Stills cannot be chosen in the digest or in sorting either.
 - After you agree, the app reads the target and the frame rate once more right before it sends the command. If they differ from what you were asked about, it stops.
 - If you name no range, the source is placed from its In to its Out point (all of it, if there are none).
-- If a trim extends over another clip, the clips that would be lost are shown with red stripes. A ripple delete also cuts clips on other tracks at the same time, so those are shown as well. If there are markers in the time that is closed, the app tells you first.
+- An extension that would overwrite another clip is refused before approval. A ripple delete also cuts clips on other tracks at the same time, so those are shown as well. If there are markers in the time that is closed, the app tells you first.
 - Deleting video also deletes the linked audio. If you want to keep the audio, say so.
 - Linked clips are trimmed by the same amount, picture and sound. The offsets of J-cuts and L-cuts stay as they are. If one of the sources is too short, all are extended only as far as possible, and the app tells you first. To trim only one of them, write "leave the linked clip as it is".
 - Placing, moving and trimming that involves a locked track is not run, because only the picture or only the sound would change. For a delete, the app tells you first about clips that remain on locked tracks and about what will not move in a ripple.
+- Speed changes are temporarily disabled. If a request includes a speed change, none of its other properties are applied. For moves, trims and deletions, the app compares source and timeline durations and warns before editing clips that may have been retimed or reversed. Variable speeds that average out to normal can go undetected.
 - Built-in titles, generators and subtitles cannot be trimmed from the chat. Do it in Resolve.
 - After a change, the app reads the timeline again and shows what really changed. If something failed, you can see whether part of it was changed. Reasons returned by the server are kept apart under "Description by the server".
 - If the connection is lost, the time runs out or you press "Stop" after a command was sent, you see "This may already have been carried out". **The same command is not sent again.** The changes after it stop too. Check in Resolve.
@@ -185,14 +186,16 @@ The app uses two MCP servers to talk to Resolve. It starts even if either is mis
 | Missing | What does not work | What works |
 | --- | --- | --- |
 | sibling MCP server (`UnCheval-DaVinci-MCP-Server`) | In the chat: placing, moving, trimming and deleting clips, changing settings, transitions, markers, the playhead, tracks and bins, importing media, saving the project, switching timelines and pages | Digest and sorting. In the chat: looking at clips, transcripts, stills and timelines, and creating new timelines |
-| Server that comes with Resolve | Reading clips and timelines. New drafts and "Send to Resolve" in the digest and in sorting. In the chat: transcripts, stills, creating timelines, placing and moving clips | Viewing, improving and exporting saved jobs. Talking with the model. Other changes in the chat (the app says that it cannot check the effects, and asks whatever your settings) |
+| Server that comes with Resolve | Reading clips and timelines. New drafts and "Send to Resolve" in the digest and in sorting. In the chat: transcripts, stills, creating timelines, placing, moving and extending clips | Viewing, improving and exporting saved jobs. Talking with the model. Other changes in the chat (the app says that it cannot check the effects, and asks whatever your settings) |
 | Both (also when Resolve is not running) | All reading and changing in Resolve | Viewing, improving and exporting saved jobs. Talking with the model. Settings |
 
-When `UnCheval-DaVinci-MCP-Server` is connected, the names and arguments of its tools are compared with those the app knows (0.2). Editing tools that differ or that the app does not know cannot be used. Tools that only read can be used as they are.
+When `UnCheval-DaVinci-MCP-Server` is connected, the names and arguments of its tools are compared with those the app knows (the same signatures in 0.2 and 0.3.0). Editing tools that differ or that the app does not know cannot be used. Tools that only read can be used as they are.
 
 ## Rules for safety
 
-- **It asks before changes.** By default, before anything that changes the project, it shows the target and what will change and how. You can change this in "Settings" → "Chat", but placing and moving clips, creating timelines, deleting, saving over, running scripts, and trims that remove other clips are asked about in every setting.
+**Duplicate the timeline before editing in chat and work on the copy.** In Resolve, we still need to verify how removing silence affects other tracks and whether edits preserve existing speed changes. We also need to check whether still images trigger unnecessary speed warnings. Check the result in Resolve before continuing.
+
+- **It asks before changes.** By default, before anything that changes the project, it shows the target and what will change and how. You can change this in "Settings" → "Chat", but placing and moving clips, creating timelines, deleting, saving over, running scripts, and edits to clips flagged for possible speed changes are asked about in every setting.
 - **Placing and moving is not run if it cannot be checked.** The target and the frame rate are checked again after you agree, right before the command is sent. The app cannot prevent a collision if someone changes the same place in Resolve in the moment between the check and the change. Do not touch Resolve while you are being asked or while a change is running.
 - **Existing timelines and sources are not changed** (digest and sorting). Only timelines this app created can be deleted from its pages.
 - **If "Live Save" is on in Resolve, changes are saved automatically.** That includes every change this app makes to the project. If you want to keep the original state, duplicate the project first.
@@ -219,6 +222,7 @@ Not possible
 - Placing and moving video, and creating timelines, between drop-frame rates and non-drop-frame rates. The exception is sources of 25 and 50 fps, for which the digest and sorting allow a drop-frame rate.
   The two kinds are told apart by the number of the frame rate alone. 29.97 NDF also counts as a drop-frame rate here.
 - Placing and moving stills (chat), and choosing stills (digest and sorting).
+- Changing playback speed from the chat.
 - Trimming built-in titles, generators and subtitles, and moving Text+ (chat).
 - Preventing a collision if someone changes the same place in Resolve in the moment between the last check and the change.
 - Keeping the conversations of the chat.

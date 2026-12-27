@@ -97,9 +97,7 @@ ADDED: dict[str, dict[str, Any]] = {
     "edit_delete_clips": {"with_linked": {"type": "boolean", "default": True, "description": "リンクした音声や映像も一緒に消す"}},
 }
 
-#: What a model reads in place of the server's description, where this app does something else. The server
-#: overwrites when it moves a clip, leaves linked clips behind when it deletes one, and says so. Everything
-#: else a model has to know, it says itself since 0.2.0.
+#: Keep the chat's move and linked deletion policies explicit even with older servers.
 OWN = {
     "edit_move_clip": (
         "クリップを別の位置やトラックへ動かす。リンクした音声や映像も一緒に動く。片方だけなら move_linked を false にする。"
@@ -279,8 +277,6 @@ def explain(name: str, arguments: dict[str, Any], book: NameBook) -> dict[str, A
         rows.append({"key": key, "label": label, "value": text})
     if name == "edit_delete_clips" and arguments.get("ripple"):
         warnings.append(tr("この時間が全トラックから切り取られ、後ろがすべて前へ詰まります。"))
-    if name == "edit_clip_properties" and arguments.get("ripple_on_speed"):
-        warnings.append(tr("速度に合わせて長さが変わり、後ろがすべて動きます。"))
     if name == "edit_markers" and arguments.get("action") == "delete" and not {"frame", "offset_sec", "position_tc"} & arguments.keys():
         color = arguments.get("color") or "Blue"  # the server's own default
         warnings.append(tr("すべてのマーカーを消します。") if color == "All" else tr("色が {0} のマーカーを、すべて消します。", color))

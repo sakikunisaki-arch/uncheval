@@ -110,6 +110,9 @@ class ProgramsTest(HomeCase):
         self.assertEqual(cfg.public_dict()["mcp_detected"], "")
         python = self.put(self.beside, NEIGHBOUR, ".venv/Scripts/python.exe" if sys.platform == "win32" else ".venv/bin/python")
         found = cfg.tools_program()
+        self.assertEqual(found.env["RESOLVE_MCP_ALLOW_WRITE"], "1")
+        cfg.mcp_env = {"RESOLVE_MCP_ALLOW_WRITE": "0"}
+        self.assertEqual(cfg.tools_program().env["RESOLVE_MCP_ALLOW_WRITE"], "0")
         self.assertEqual((found.command, found.args, found.missing), (python, ["-m", "uncheval_davinci_mcp_server"], ""))
         self.assertEqual((cfg.public_dict()["mcp_detected"], cfg.mcp_command), (python, ""))
 
@@ -118,7 +121,7 @@ class ProgramsTest(HomeCase):
         with mock.patch("uncheval.config.detect_default_resolve_env", return_value=usual):
             program = AppConfig(mcp_command=" server.exe ", mcp_args=["--stdio"], mcp_env={"RESOLVE_SCRIPT_LIB": "mine.dll", "EXTRA": "1"}).tools_program()
         self.assertEqual((program.command, program.args, program.missing), ("server.exe", ["--stdio"], ""))
-        self.assertEqual(program.env, {"RESOLVE_SCRIPT_API": "api", "RESOLVE_SCRIPT_LIB": "mine.dll", "EXTRA": "1"})
+        self.assertEqual(program.env, {"RESOLVE_MCP_ALLOW_WRITE": "1", "RESOLVE_SCRIPT_API": "api", "RESOLVE_SCRIPT_LIB": "mine.dll", "EXTRA": "1"})
 
     def test_the_server_that_comes_with_resolve(self):
         for platform, *place in (("win32", "ResolveMCP.exe"), ("darwin", "MacOS", "ResolveMCP"), ("darwin", "Resources", "ResolveMCP"), ("linux", "bin", "ResolveMCP"), ("linux", "ResolveMCP")):

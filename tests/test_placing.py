@@ -534,7 +534,7 @@ class MeanwhileTest(PlacingCase):
         for name in ("edit_add_clips", "edit_move_clip"):
             self.ready()
             await self.allowed(name, self.calls()[name])
-            order = [tool if tool != "run_script" else "look" if "GetItemListInTrack(kind, i) or []):" in args["script"] and "GetLinkedItems" in args["script"] else "read" for tool, args in self.connection.calls]
+            order = [tool if tool != "run_script" else "look" if TIMELINE_ITEMS in args["script"] else "read" for tool, args in self.connection.calls]
             self.assertEqual(order[order.index(name) - 1], "look", order)
 
 

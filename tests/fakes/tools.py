@@ -116,6 +116,14 @@ def sibling_tools(resolve: Resolve) -> dict[str, tuple[ToolInfo, Callable[..., A
             where["startFrame"] = start_frame if start_frame is not None else timeline().first + round(position_sec * float(timeline().rate.exact))
         if track_index is not None:
             where["trackIndex"] = track_index
+        moving = [x, *x.GetLinkedItems()] if move_linked else [x]
+        shift = where.get("startFrame", x.start) - x.start
+        side = 0 if track_index is None else track_index - x.GetTrackTypeAndIndex()[1]
+        for y in moving:
+            kind, index = y.GetTrackTypeAndIndex()
+            if any(z not in moving and z.kind != "transition" and z.end > y.start + shift and z.start < y.end + shift
+                   for z in (timeline().GetItemListInTrack(kind, index + side) or [])):
+                return {"ok": False, "error": "This would overwrite another clip.", "error_type": "ValueError"}
         return {"ok": x.SetPosition(where, move_linked), "item_id": item_id, "start_frame": x.start}
 
     def trim(item_id, trim_start_sec=None, trim_end_sec=None, trim_start_frames=None, trim_end_frames=None, update_linked=True):
@@ -125,6 +133,9 @@ def sibling_tools(resolve: Resolve) -> dict[str, tuple[ToolInfo, Callable[..., A
         b = trim_end_frames if trim_end_frames is not None or trim_end_sec is None else round(trim_end_sec * rate)
         changing, first = [x, *x.GetLinkedItems()] if update_linked else [x], timeline().first
         for y in changing:
+            start, end = y.start + min(a or 0, 0), y.end - min(b or 0, 0)
+            if any(z not in changing and z.kind != "transition" and z.end > start and z.start < end for z in timeline()._track_of(y)):
+                return {"ok": False, "error": "This would overwrite another clip.", "error_type": "ValueError"}
             rests = y.GetLeftOffset(True), y.GetRightOffset(True)
             if not (a or b) or None in rests or timeline().is_locked(timeline()._track_of(y)) or y.start + (a or 0) >= y.end - (b or 0) or y.start + (a or 0) < first or rests[0] + (a or 0) < -0.001 or rests[1] + (b or 0) < -0.001:
                 return {"ok": False, "error": "This trim is not possible. Nothing was changed.", "error_type": "ValueError"}

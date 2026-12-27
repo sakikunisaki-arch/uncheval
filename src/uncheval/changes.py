@@ -46,9 +46,14 @@ from typing import Any
 from .i18n import tr
 from .resolve_api import Clip
 from .timecode import STANDARD_RATES, Format, Rate, frames_to_tc, length_label, read_tc, seconds_to_frames
-from .tool_policy import without_added
+from .tool_policy import item_ids, without_added
 
 Row = dict[str, Any]
+
+
+def _bounds(row: Row) -> tuple[float, float]:
+    """Audio may occupy parts of both boundary frames. Keep these fractions for moves and durations."""
+    return row.get("exact_start", row["start"]), row.get("exact_end", row["end"])
 
 
 def short(track: str) -> str:
@@ -85,7 +90,8 @@ class Board:
 
     def __init__(self, state: dict[str, Any]) -> None:
         self.tracks: dict[str, list[Row]] = {track: content["rows"] for track, content in state["items"].items()}
-        self.locked = [track for track, content in state["items"].items() if content.get("locked")]
+        self.locked = [track for track, content in state["items"].items() if content.get("locked") is True]
+        self.unknown_locks = [track for track, content in state["items"].items() if not isinstance(content.get("locked"), bool)]
         self.clips: dict[str, tuple[str, Row]] = {row["id"]: (track, row) for track, rows in self.tracks.items() for row in rows}
         self.format = Format.from_dict(state["format"]) if state["format"] else None
         self.unit = 2 if self.format and self.format.interlaced else 1
@@ -188,6 +194,7 @@ class Forecast:
     hit: list[str] = field(default_factory=list)
     #: Where trimmed clips begin and end afterwards.
     ends: dict[str, tuple[int, int]] = field(default_factory=dict)
+    retimed: list[str] = field(default_factory=list)
     refusal: str = ""
 
     def dress(self, rows: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -210,7 +217,24 @@ def foresee(name: str, args: dict[str, Any], board: Board, material: list[Clip |
     except ValueError as exc:  # a timecode that does not exist at this rate
         out.refusal = tr("{0}。何も実行していません。", exc)
     out.hit = [key for key in dict.fromkeys(out.hit) if key not in out.along]
+    if not out.refusal and name in ("edit_move_clip", "edit_trim_clip", "edit_delete_clips"):
+        keys = dict.fromkeys([*item_ids(args), *out.along, *out.hit])
+        out.retimed = [key for key in keys if key in board.clips and _looks_retimed(board, board.clips[key][1])]
+        if out.retimed:
+            out.warnings.append(tr("速度変更や逆再生の可能性があります。編集後の速度と長さを Resolve で確認してください。対象は {0} です。", _named(out.retimed, board)))
     return out
+
+
+def _looks_retimed(board: Board, row: Row) -> bool:
+    """Source times are seconds. Timeline positions count fields on interlaced timelines."""
+    first, last = row.get("source_start"), row.get("source_end")
+    if row.get("still") or not board.format or not row.get("clip_id") or not all(isinstance(v, (float, int)) for v in (first, last)):
+        return False
+    start, end = _bounds(row)
+    duration = end - start
+    source = (last - first) * float(board.format.count_rate.exact)
+    # Allow one frame for rounding at a different rate and sub-frame audio boundaries.
+    return source < 0 or abs(source - duration) > board.unit + 0.01
 
 
 def unfit(clip: Clip, fmt: Format) -> str:
@@ -234,15 +258,19 @@ def unfit(clip: Clip, fmt: Format) -> str:
 # -- one reader per tool ---------------------------------------------------------------------------
 
 
-def _locked(tracks: Iterable[str], board: Board, out: Forecast, fate: str) -> bool:
-    """Whether the call needs a locked track. Resolve would do nothing or only half of it, without a reason."""
+def _locked(tracks: Iterable[str], board: Board, out: Forecast, fate: str, *, allow_locked: bool = False) -> bool:
+    """Some edits can leave locked tracks in place, but still need to know which ones they are."""
     needed = set(tracks)
-    if held := [short(track) for track in board.locked if track in needed]:
+    if unknown := [short(track) for track in board.unknown_locks if track in needed]:
+        out.refusal = tr("{0} のロック状態を確認できないため、{1}。何も実行していません。", tr("・").join(unknown), fate)
+        return True
+    if not allow_locked and (held := [short(track) for track in board.locked if track in needed]):
         out.refusal = tr("{0} がロックされているため、{1}。Resolve の画面でロックを外してから、やり直してください。何も実行していません。", tr("・").join(held), fate)
-    return bool(held)
+        return True
+    return False
 
 
-def _too_early(at: int, board: Board, out: Forecast) -> bool:
+def _too_early(at: float, board: Board, out: Forecast) -> bool:
     if at < board.start:
         out.refusal = (
             tr("タイムラインの始まり（{0}）より前には置けません。position_tc はタイムラインのタイムコード、start_frame と record_frame は {1} から始まる絶対フレーム、position_sec は先頭からの秒です。何も実行していません。", board.at(board.start), board.start)
@@ -261,10 +289,11 @@ def _move(args: dict[str, Any], board: Board, out: Forecast, _: Any) -> None:
     if wanted is None and index is None:
         out.refusal = tr("動かす先の指定がありません。position_tc か track_index を指定してください。何も実行していません。")
         return
-    to = round(row["start"]) if wanted is None else wanted
+    origin = _bounds(row)[0]
+    to = origin if wanted is None else wanted
     if _too_early(to, board, out):
         return
-    shift, side = to - round(row["start"]), 0 if index is None else index - _split(track)[1]
+    shift, side = to - origin, 0 if index is None else index - _split(track)[1]
     if along and any(one not in board.clips for one in row.get("linked") or []):
         out.refusal = tr("リンクしたクリップの一部が見つからず、動く先が空いているかを確かめられないため、移動できません。何も実行していません。")
         return
@@ -276,8 +305,13 @@ def _move(args: dict[str, Any], board: Board, out: Forecast, _: Any) -> None:
     if any(_split(board.clips[one][0])[1] + side < 1 for one in moving):
         out.refusal = tr("リンクしたクリップも同じ数だけトラックを移るので、行き先のトラックがありません。このクリップだけを移すなら、move_linked を false にしてください。何も実行していません。")
         return
-    first = min(moving, key=lambda one: board.clips[one][1]["start"])
-    if (lead := round(row["start"] - board.clips[first][1]["start"])) > to - board.start:
+    spans = {}
+    for one in moving:
+        start, end = _bounds(board.clips[one][1])
+        spans[one] = math.floor(round(start + shift, 3)), math.ceil(round(end + shift, 3))
+    first = min(moving, key=lambda one: spans[one][0])
+    if spans[first][0] < board.start:
+        lead = math.ceil(to - spans[first][0])
         out.refusal = (
             tr("先に始まるリンクしたクリップ（{0}）が、タイムラインの始まりより前へ出るため、移動できません。{1} から後ろを指定するか、このクリップだけを移すなら move_linked を false にしてください。何も実行していません。", board.place(first), board.at(board.start + lead))
         )
@@ -288,7 +322,7 @@ def _move(args: dict[str, Any], board: Board, out: Forecast, _: Any) -> None:
         return
     if _locked([*(board.clips[one][0] for one in moving), *goals.values()], board, out, tr("移動できません")):
         return
-    if taken := dict.fromkeys(other for one, goal in goals.items() for r in [board.clips[one][1]] for other in board.under(goal, r["start"] + shift, r["end"] + shift, moving)):
+    if taken := dict.fromkeys(other for one, goal in goals.items() for other in board.under(goal, *spans[one], moving)):
         out.refusal = tr("動く先に {0} があるため、移動できません。移動すると、重なった部分が消えてしまいます。空いている位置か別のトラックを指定するか、先にそこを空けてください。何も実行していません。", _named(taken, board))
         return
     out.send["move_linked"] = along  # said in any case, because the check was made for it
@@ -297,7 +331,7 @@ def _move(args: dict[str, Any], board: Board, out: Forecast, _: Any) -> None:
         out.rows[name] = None
         out.send.pop(name, None)
     if wanted is not None:
-        out.send["start_frame"] = to
+        out.send["start_frame"] = wanted
         way = tr("{0} {1}へ", board.length(shift), tr("後ろ") if shift > 0 else tr("前")) if shift else tr("いまと同じ位置")
         out.rows["to"] = (tr("移動先"), tr("{0}（{1}）", board.at(to), way))
     if index is not None:
@@ -355,6 +389,9 @@ def _trim(args: dict[str, Any], board: Board, out: Forecast, _: Any) -> None:
     if key not in board.clips:
         return
     track, row = board.clips[key]
+    if args.get("update_linked", True) and any(one not in board.clips for one in row.get("linked") or []):
+        out.refusal = tr("リンクしたクリップの一部が見つからないため、トリムできません。何も実行していません。")
+        return
     out.along = board.linked([key]) if args.get("update_linked", True) else []
     changing = [key, *out.along]
     alone = tr("{0} だけをトリムするときは、update_linked を false にします。", short(track))
@@ -384,20 +421,24 @@ def _trim(args: dict[str, Any], board: Board, out: Forecast, _: Any) -> None:
     for one in changing:
         place, r = board.clips[one]
         start, end = r["start"] + head, r["end"] - tail
-        if start >= end:
+        exact_start, exact_end = _bounds(r)
+        if exact_start + head >= exact_end - tail:
             what = tr("クリップの長さ（{0}）を全部削る指定です。", board.length(r['end'] - r['start'])) if one == key else tr("リンクした {0} が残らない指定です。{1}", board.place(one), alone)
             out.refusal = tr("{0}何も実行していません。", what)
             return
         reached = board.under(place, start, r["start"], [one]) + board.under(place, r["end"], end, [one])
-        if other := next((k for k in reached if k in changing), ""):
+        # Two linked clips can each extend into the same gap without reaching the original edges.
+        other = next((k for k in reached if k in changing), "")
+        if not other:
+            other = next((k for k, (a, b) in out.ends.items() if board.clips[k][0] == place and a < end and b > start), "")
+        if other:
             out.refusal = tr("リンクしたクリップどうし（{0} と {1}）が、のばすと重なります。{2}何も実行していません。", board.place(one), board.place(other), alone)
             return
         out.ends[one] = (start, end)
         out.hit += reached
     _tell_linked(out, board, tr("同じ長さだけトリムされます"))
     if hit := [key for key in dict.fromkeys(out.hit) if key not in out.along]:
-        out.rows["hit"] = (tr("上書きされるクリップ"), board.places(hit))
-        out.warnings.append(tr("のばした先に別のクリップがあります。重なる部分は上書きされて消えます。"))
+        out.refusal = tr("のばした先に {0} があるため、トリムできません。何も実行していません。", _named(hit, board))
 
 
 def _delete(args: dict[str, Any], board: Board, out: Forecast, _: Any) -> None:
@@ -405,6 +446,11 @@ def _delete(args: dict[str, Any], board: Board, out: Forecast, _: Any) -> None:
     if _locked([board.clips[key][0] for key in named], board, out, tr("消せません")):
         return
     linked, closing, gaps, tail = board.linked(named), [], [], []
+    affected = [board.clips[key][0] for key in linked] if args.get("with_linked", True) else []
+    if args.get("ripple") or args.get("delete_all_gaps"):
+        affected = list(board.tracks)
+    if _locked(affected, board, out, tr("消せません"), allow_locked=True):
+        return
     if args.get("ripple"):  # takes a stretch of time out, so a sound that begins earlier or ends later is only cut
         closing = _merged((board.clips[key][1]["start"], board.clips[key][1]["end"]) for key in named)
         inside = [key for key in linked if any(a <= board.clips[key][1]["start"] and board.clips[key][1]["end"] <= b for a, b in closing)]
@@ -587,7 +633,16 @@ def _track(args: dict[str, Any], board: Board, out: Forecast, _: Any) -> None:
         out.warnings.append(tr("{0} にある {1} クリップも、トラックと一緒に消えます。", short(track), len(out.hit)))
 
 
+def speed_refusal(args: dict[str, Any]) -> str:
+    if args.get("speed_percent") is not None or args.get("ripple_on_speed"):
+        return tr("速度変更は一時停止中です。同時に指定されたほかの変更も含め、何も実行していません。")
+    return ""
+
+
 def _properties(args: dict[str, Any], board: Board, out: Forecast, _: Any) -> None:
+    out.refusal = speed_refusal(args)
+    if out.refusal:
+        return
     if args.get("enabled") is not None and args["item_id"] in board.clips and _locked([board.clips[args["item_id"]][0]], board, out, tr("有効と無効を切り替えられません")):
         return
     for name, label in (("fade_in_frames", tr("フェードイン")), ("fade_out_frames", tr("フェードアウト"))):
@@ -661,7 +716,10 @@ def differences(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
         if key not in new.clips:
             continue
         to, b = new.clips[key]
-        shift, longer = b["start"] - a["start"], (b["end"] - b["start"]) - (a["end"] - a["start"])
+        start, end = _bounds(a)
+        new_start, new_end = _bounds(b)
+        shift = round(new_start - start, 3)
+        longer = round((new_end - new_start) - (end - start), 3)
         if longer:
             out.append(tr("{0}なった: {1} → {2}", tr("長く##first") if longer > 0 else tr("短く##first"), old.place(key), new.span(b)))
         elif track != to:
@@ -720,6 +778,7 @@ def _marker_differences(old: Board, new: Board) -> list[str]:
 
 #: What the errors of UnCheval-DaVinci-MCP-Server mean that come before anything is done. One without a kind comes afterwards.
 _SETBACKS = {
+    "PermissionError": "サーバーが読み取り専用のため、何も変更していません。",
     "ValueError": "この指定では実行できないため、サーバーが断りました。",
     "ResolveNotFoundError": "指定された対象が、Resolve に見つかりません。",
     "FileNotFoundError": "指定されたファイルが見つかりません。",

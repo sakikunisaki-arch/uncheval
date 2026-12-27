@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from .changes import FORESEEN, Board, Forecast, differences, foresee, in_frames, playhead, setback, unfit
+from .changes import FORESEEN, Board, Forecast, differences, foresee, in_frames, playhead, setback, speed_refusal, unfit
 from .config import AppConfig
 from .contract import NEIGHBOURS
 from .events import EventHub
@@ -425,6 +425,9 @@ class Agent:
         if blocked and changes:
             self._update(entry, state="skipped", summary=tr("実行していません（{0}ため）。", blocked))
             return failed(tr("{0}ため、この変更は実行していません。{1}", blocked, tr(_LOOK) if blocked == tr(UNSURE) else tr("状況を確かめてから、やり直してください。"))), blocked
+        if name == "edit_clip_properties" and (problem := speed_refusal(arguments)):
+            self._update(entry, state="failed", summary=problem)
+            return failed(problem), tr("前の操作を実行できなかった")
         if times > SAME_CALL_LIMIT:
             self._update(entry, state="skipped", summary=tr("同じ操作の繰り返しのため、実行していません。"))
             return failed(tr("同じ操作を繰り返しています。別の方法を考えるか、ユーザーに相談してください。")), blocked or tr("同じ操作の繰り返しがあった")
@@ -473,6 +476,12 @@ class Agent:
         if name == "edit_playhead" and (problem := await self._aim(entry, arguments, sent)):
             self._update(entry, state="failed", summary=problem)
             return failed(problem), blocked
+        if unsure and name == "edit_trim_clip" and any(
+            (arguments.get(f"trim_{edge}_{unit}") or 0) < 0 for edge in ("start", "end") for unit in ("frames", "sec")
+        ):
+            text = tr("のばす先が空いているかを確かめられないため、トリムできません。何も実行していません。")
+            self._update(entry, state="failed", summary=text)
+            return failed(text), tr("前の操作を実行できなかった")
         if unsure:
             if any(key.endswith("_tc") for key in arguments.keys() - sent.keys()):
                 text = tr("タイムラインを読み取れないため、タイムコードでは位置を指定できません。何も実行していません。")
@@ -483,7 +492,7 @@ class Agent:
         if doubt:
             self._update(entry, warnings=[tr("前の「{0}」は、実行済みの可能性があります。同じ変更が二重にならないか、Resolve の画面で確かめてから許可してください。", doubt), *entry["warnings"]])
 
-        if needs_approval(name, risk, self._config().approval_mode) or unsure or doubt:
+        if needs_approval(name, risk, self._config().approval_mode) or unsure or doubt or (ahead and ahead.retimed):
             future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
             self._approvals[entry["id"]] = future
             self._update(entry, state="waiting")

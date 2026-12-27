@@ -69,15 +69,34 @@ def fmt(owner):
 def follows_project(t):
     return str((t.GetSettings() or {}).get("useCustomSettings")) != "1"
 
+def track_count(t, kind):
+    count = t.GetTrackCount(kind)
+    if type(count) is not int or count < 0:
+        raise ValueError("Could not read track count")
+    return count
+
+def track_items(t, kind, i, count, uid):
+    items = t.GetItemListInTrack(kind, i)
+    if items is None:
+        # An empty track and a lost connection can both give None.
+        items = t.GetItemListInTrack(kind, i)
+        if (not isinstance(uid, str) or not uid.strip() or not 1 <= i <= count
+                or track_count(t, kind) != count or t.GetUniqueId() != uid):
+            raise ValueError("Could not verify track")
+        if items is None:
+            return []
+    return items
+
 def tracks(t):
-    out = {}
+    out, uid = {}, t.GetUniqueId()
     for kind in ("video", "audio", "subtitle"):
-        out[kind] = [len(t.GetItemListInTrack(kind, i) or []) for i in range(1, (t.GetTrackCount(kind) or 0) + 1)]
+        count = track_count(t, kind)
+        out[kind] = [len(track_items(t, kind, i, count, uid)) for i in range(1, count + 1)]
     return out
 
-def about(t):
+def about(t, with_tracks=True):
     return {"id": t.GetUniqueId(), "name": text(t.GetName()), "start": t.GetStartFrame(), "end": t.GetEndFrame(),
-            "start_tc": text(t.GetStartTimecode()), "format": fmt(t), "tracks": tracks(t)}
+            "start_tc": text(t.GetStartTimecode()), "format": fmt(t), "tracks": tracks(t) if with_tracks else {}}
 
 PROPS = {"FPS": "fps", "Frames": "frames", "Start TC": "start_tc", "End TC": "end_tc", "Resolution": "resolution",
          "Drop frame": "drop", "Field Dominance": "field", "Enable Deinterlacing": "deinterlace",
@@ -153,7 +172,7 @@ def remove_audio_track(t, index):
     return t.DeleteTrack("audio", index)
 
 def by_start(t, kind, index):
-    items = [x for x in (t.GetItemListInTrack(kind, index) or []) if x.GetType() == kind]
+    items = [x for x in track_items(t, kind, index, track_count(t, kind), A["timeline_id"]) if x.GetType() == kind]
     return sorted(items, key=lambda x: x.GetStart())
 """
 
@@ -273,20 +292,33 @@ same_project()
 t = find_timeline(A["timeline_id"]) if A["timeline_id"] else project.GetCurrentTimeline()
 if not t:
     raise Exception("STUDIO:NO_TIMELINE")
-d, things = about(t), {}
+d, things, stills = about(t, with_tracks=False), {}, {}
 d["items"], d["truncated"] = {}, False
 d["markers"] = dict((str(int(float(k))), [text(v.get("color")), text(v.get("name"))]) for k, v in (t.GetMarkers() or {}).items())
 for kind in ("video", "audio", "subtitle"):
-    for i in range(1, (t.GetTrackCount(kind) or 0) + 1):
+    d["tracks"][kind] = []
+    try:
+        count = track_count(t, kind)
+    except ValueError:
+        d["truncated"] = True
+        continue
+    for i in range(1, count + 1):
         rows = []
-        for x in (t.GetItemListInTrack(kind, i) or []):
+        try:
+            items = track_items(t, kind, i, count, d["id"])
+        except ValueError:
+            d["truncated"] = True
+            items = []
+        d["tracks"][kind].append(len(items))
+        for x in items:
             if late(A["seconds"]):
                 d["truncated"] = True
                 break
             sort = "subtitle" if kind == "subtitle" else text(x.GetType())
             row = {"id": x.GetUniqueId(), "type": sort, "name": text(x.GetName()), "start": x.GetStart(), "end": x.GetEnd()}
             if sort == "audio":  # sound can begin and end between two frames, and then takes up both of them
-                row.update({"start": int(round(x.GetStart(True), 3) // 1), "end": -int(-round(x.GetEnd(True), 3) // 1)})
+                a, b = x.GetStart(True), x.GetEnd(True)
+                row.update({"exact_start": a, "exact_end": b, "start": math.floor(round(a, 3)), "end": math.ceil(round(b, 3))})
             if sort not in ("transition", "subtitle"):  # titles on a video track are of the type "generator"
                 row["enabled"] = bool(x.GetClipEnabled())
                 if A["links"]:
@@ -297,11 +329,23 @@ for kind in ("video", "audio", "subtitle"):
                             "source_start": x.GetSourceStartTime(), "source_end": x.GetSourceEndTime(), "source_frame": x.GetSourceStartFrame(),
                             # Material that is not used, as time on this timeline. Resolve says 352.0000000000053.
                             "left": round(x.GetLeftOffset(True) or 0, 3), "right": round(x.GetRightOffset(True) or 0, 3)})
+                if A["links"] and m and kind == "video":
+                    uid = row["clip_id"]
+                    if uid not in stills:
+                        try:
+                            stills[uid] = float(m.GetClipProperty("Frames")) == 1
+                        except Exception:
+                            stills[uid] = False
+                    row["still"] = stills[uid]
                 if A["fades"] and kind == "audio":
                     row["fades"] = x.GetFades()
             rows.append(row)
             things[row["id"]] = (x, row)
-        d["items"][kind + str(i)] = {"sub_type": text(t.GetTrackSubType("audio", i)) if kind == "audio" else "", "locked": bool(t.GetIsTrackLocked(kind, i)), "rows": rows}
+        try:
+            locked = t.GetIsTrackLocked(kind, i)
+        except Exception:
+            locked = None
+        d["items"][kind + str(i)] = {"sub_type": text(t.GetTrackSubType("audio", i)) if kind == "audio" else "", "locked": locked, "rows": rows}
 for u in A["about"]:  # what these clips and the ones linked to them are made of
     for v in [u] + ((things[u][1].get("linked") or []) if u in things else []):
         if v in things and things[v][1]["type"] not in ("generator", "subtitle", "transition"):

@@ -329,7 +329,7 @@ export default {
   "表示の切り替えも確認する": "Ask before changes of the view too",
   "上に加えて、ページ、再生ヘッド、開くタイムラインを変える前にもたずねます。": "Also asks before it switches the page or the timeline or moves the playhead.",
   "配置と移動、取り消しにくい変更だけ確認する": "Ask only before placing, moving and what is hard to undo",
-  "クリップの配置と移動、タイムラインの作成、削除、上書き保存、スクリプトの実行と、ほかのクリップが消えるトリムの前にたずねます。そのほかの変更は、たずねずに実行します。": "Asks before it places or moves clips, creates timelines, deletes, saves over, runs scripts, or trims so that other clips are lost. Other changes are made without asking.",
+  "クリップの配置と移動、タイムラインの作成、削除、上書き保存、スクリプトの実行、速度変更の可能性があるクリップの編集の前にたずねます。そのほかの変更は、たずねずに実行します。": "Asks before it places or moves clips, creates timelines, deletes, saves over, runs scripts, or edits clips that may have been retimed. Other changes are made without asking.",
   "ツールの一覧を読んでいます。": "Reading the list of tools.",
   "よく使うものだけ（おすすめ）": "Only the common ones (recommended)",
   "すべて": "All",

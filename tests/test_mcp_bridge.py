@@ -122,6 +122,17 @@ class BridgeTest(HomeCase, unittest.IsolatedAsyncioTestCase):
             c.state, c._session = "ready", mock.Mock(call_tool=mock.AsyncMock(return_value=answer))
             self.assertEqual((await c.call(name)).uncertain, open_, (name, text))
 
+    async def test_uncertain_flag_survives_structured_and_text_responses(self):
+        c = self.connection()
+        data = {"ok": False, "error": "readback failed", "uncertain": True}
+        for content in ([], [TextContent(type="text", text="readback failed")]):
+            raw = CallToolResult(content=content, structured_content=data)
+            c.state, c._session = "ready", mock.Mock(call_tool=mock.AsyncMock(return_value=raw))
+            answer = await c.call("edit_move_clip")
+            self.assertEqual((answer.ok, answer.uncertain, answer.sent), (False, True, True))
+            self.assertEqual(answer.error, "readback failed")
+            c._session.call_tool.assert_awaited_once()
+
     async def test_nothing_to_start(self):
         """Without a program there is no process, no error, and one word about it, however often somebody looks."""
         told = []

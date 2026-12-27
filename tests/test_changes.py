@@ -37,6 +37,89 @@ class ForecastCase(AgentCase):
 
 
 class ForecastTest(ForecastCase):
+    async def test_empty_track_and_unreadable_track_are_distinct(self):
+        self.studio()
+        await self.api.refresh()
+        timeline = self.resolve.open.current
+        timeline.AddTrack("video")
+        self.assertIsNone(timeline.GetItemListInTrack("video", 2))
+        picture = await self.agent._picture_of_timeline()
+        self.assertEqual(picture["items"]["video2"]["rows"], [])
+        timeline.GetUniqueId = lambda: None
+        self.assertIsNone(await self.agent._picture_of_timeline())
+
+    async def test_empty_track_requires_a_stable_count_and_timeline_id(self):
+        for failure in ("count", "missing", "id"):
+            with self.subTest(failure=failure):
+                self.studio()
+                await self.api.refresh()
+                timeline = self.resolve.open.current
+                timeline.AddTrack("video")
+                read = timeline.GetItemListInTrack
+                attempts = 0
+
+                def lose_track(kind, index):
+                    nonlocal attempts
+                    if (kind, index) == ("video", 2):
+                        attempts += 1
+                        if attempts == 2:
+                            if failure == "id":
+                                timeline.GetUniqueId = lambda: "other"
+                            else:
+                                timeline.GetTrackCount = lambda kind: None if failure == "missing" else 1
+                    return read(kind, index)
+
+                timeline.GetItemListInTrack = lose_track
+                self.assertIsNone(await self.agent._picture_of_timeline())
+                self.assertEqual(attempts, 2)
+
+    async def test_retry_before_treating_a_track_as_empty(self):
+        self.studio()
+        await self.api.refresh()
+        timeline = self.resolve.open.current
+        read = timeline.GetItemListInTrack
+        replies = iter([None, read("video", 1)])
+        timeline.GetItemListInTrack = lambda kind, i: next(replies) if (kind, i) == ("video", 1) else read(kind, i)
+        picture = await self.agent._picture_of_timeline()
+        self.assertEqual([x["id"] for x in picture["items"]["video1"]["rows"]], [x.uid for x in timeline.video[0]])
+
+    async def test_subframe_audio_fits_exactly_after_moving(self):
+        self.studio(fps="29.97")
+        timeline = broadcast_timeline(self.resolve, count=2, interlaced=False)
+        sound, neighbour = self.sound(0), self.sound(1)
+        sound.start, sound.end = timeline.first + 10.5, timeline.first + 20.5
+        neighbour.start = timeline.first + 110
+        args = {"item_id": sound.uid, "move_linked": False}
+        self.assertTrue((await self.foresee("edit_move_clip", **args, start_frame=timeline.first + 101)).refusal)
+        told = await self.foresee("edit_move_clip", **args, start_frame=timeline.first + 100)
+        self.assertEqual(told.refusal, "")
+        before = await self.api.timeline_items(await self.api.project_id(), None)
+        self.assertTrue(self.act("edit_move_clip", told.send)["ok"])
+        after = await self.api.timeline_items(await self.api.project_id(), None)
+        self.assertEqual((sound.start, sound.end), (timeline.first + 100, neighbour.start))
+        self.assertIn("動いた", changes.differences(before, after)[0])
+
+    async def test_unknown_linked_lock_is_refused_before_approval(self):
+        self.studio(fps="29.97")
+        self.resolve.open.current.GetIsTrackLocked = lambda kind, index: None if kind == "audio" else False
+        told = await self.foresee("edit_trim_clip", item_id=self.item().uid, trim_end_frames=2)
+        self.assertIn("ロック状態", told.refusal)
+        for args in ({}, {"ripple": True}, {"delete_all_gaps": True}):
+            told = await self.foresee("edit_delete_clips", item_ids=[self.item().uid], **args)
+            self.assertIn("ロック状態", told.refusal)
+        told = await self.foresee("edit_delete_clips", item_ids=[self.item().uid], with_linked=False)
+        self.assertEqual(told.refusal, "")
+
+    async def test_still_duration_is_not_a_speed_change(self):
+        self.studio()
+        shot = self.item()
+        shot.clip = Clip("still.png", "24", 1, "00:00:00:00", (1920, 1080), audio=())
+        shot.source, shot.source_end = 0, 1
+        for name, args in (("edit_trim_clip", {"item_id": shot.uid, "trim_end_frames": 1}),
+                           ("edit_delete_clips", {"item_ids": [shot.uid]})):
+            told = await self.foresee(name, **args)
+            self.assertEqual((told.refusal, told.retimed), ("", []))
+
     async def test_every_loss_is_announced(self):
         """Random changes on random timelines: whatever loses something without being named was announced, and no move does."""
         dice = random.Random(7)
@@ -62,10 +145,9 @@ class ForecastTest(ForecastCase):
                 if name == "edit_move_clip" and "あるため、移動できません" in told.refusal:
                     seen["in the way"] += 1
                     to = {} if (at := board.position(args, "start_frame")) is None else {"start_frame": at}
-                    self.assertTrue(self.act(name, {**{k: v for k, v in args.items() if k in ("item_id", "track_index", "move_linked")}, **to})["ok"])
-                    after = {key: row["end"] - row["start"] for key, (_, row) in (await self.board()).clips.items()}
-                    self.assertTrue([key for key, length in before.items() if after.get(key, 0) < length], (args, told.refusal, "nothing would have been lost"))
-                    break
+                    self.assertFalse(self.act(name, {**{k: v for k, v in args.items() if k in ("item_id", "track_index", "move_linked")}, **to})["ok"])
+                    self.assertEqual(board.tracks, (await self.board()).tracks)
+                    continue
                 if told.refusal:
                     seen["locked" if "ロックされている" in told.refusal else "refused"] += 1
                     # With these, what Resolve does is not what anybody means.
@@ -82,7 +164,7 @@ class ForecastTest(ForecastCase):
                 named = {*(args.get("item_ids") or []), args.get("item_id"), *told.along}
                 lost = {key for key, length in before.items() if key not in named and after.get(key, 0) < length}
                 seen["hit" if lost else "moved" if name == "edit_move_clip" else "free"] += 1
-                self.assertFalse(lost and name in ("edit_move_clip", "edit_add_clips"), (name, args))
+                self.assertFalse(lost and name in ("edit_move_clip", "edit_add_clips", "edit_trim_clip"), (name, args))
                 self.assertEqual(lost, set(told.hit), (name, args))
                 self.assertEqual({key: (row["start"], row["end"]) for key, (_, row) in now.clips.items() if key in told.ends}, told.ends, (name, args, told.send))
                 self.assertEqual(bool(told.hit), any(word in "".join(told.warnings) for word in ("上書き", "切り取られます", "一緒に消え")), told.warnings)
@@ -148,12 +230,13 @@ class ForecastTest(ForecastCase):
         self.resolve.open.current.AddTrack("video")
         board = await self.board()
         shot, before = board.tracks["video1"][1], board.tracks["video1"][0]
+        self.assertTrue(self.act("edit_trim_clip", {"item_id": before["id"], "trim_end_frames": 24})["ok"])
         sound = shot["linked"][0]
         self.assertTrue(self.act("edit_trim_clip", {"item_id": sound, "trim_start_frames": -24, "update_linked": False})["ok"])
         for item, by in ((shot["id"], 10), (sound, 10), (shot["id"], -10)):
             told = await self.foresee("edit_trim_clip", item_id=item, trim_start_frames=by)
             self.assertEqual({key: start for key, (start, _) in told.ends.items()}, {shot["id"]: shot["start"] + by, sound: shot["start"] - 24 + by})
-            self.assertEqual((told.hit, len(told.warnings)), ([], 0) if by > 0 else ([before["id"], before["linked"][0]], 1))
+            self.assertEqual((told.hit, bool(told.refusal)), ([], False) if by > 0 else ([before["linked"][0]], True))
 
         # A zero is not sent. The end is where the picture ends, for both.
         told = await self.foresee("edit_trim_clip", item_id=shot["id"], trim_start_frames=0, trim_end_frames=10)
@@ -226,7 +309,8 @@ class ForecastTest(ForecastCase):
         self.assertRegex(told.refusal, "^リンクした A1「.*が残らない指定です。V1 だけをトリムするときは")
         self.assertFalse(self.act("edit_trim_clip", told.send)["ok"])
         self.assertEqual((await self.foresee("edit_trim_clip", item_id=shot["id"], trim_start_frames=9)).refusal, "")
-        self.act("edit_move_clip", {"item_id": sound, "start_frame": board.start + 5, "move_linked": False})
+        self.clear(0)
+        self.assertTrue(self.act("edit_move_clip", {"item_id": sound, "start_frame": board.start + 5, "move_linked": False})["ok"])
         for at, begins in ((5, 'リンクした A1 がタイムラインの始まりに届くため、先頭は 0"05 しかのばせません（指定は 0"06）。'), (0, "リンクした A1 がタイムラインの始まりに届くため、先頭はのばせません。")):
             told = await self.foresee("edit_trim_clip", item_id=shot["id"], trim_start_frames=-6)
             self.assertEqual((told.warnings[0], bool(told.refusal)), (begins, not at))
@@ -258,6 +342,7 @@ class ForecastTest(ForecastCase):
         self.resolve.open.pool.AppendToTimeline([{"mediaPoolItem": self.source(INTERVIEW), "startFrame": 401, "endFrame": 461}])
         shot = self.item(1)
         self.assertEqual((round(shot.GetLeftOffset(True), 3), shot.start - timeline.first), (1002.5, 120))
+        self.clear(0)
         for args, ends in (({"trim_start_frames": 10}, (10, 0)), ({"trim_end_frames": 20}, (0, -20)), ({"trim_start_frames": -30}, (-30, 0)), ({"trim_end_frames": -8}, (0, 8))):
             before = shot.start, shot.end
             told = await self.foresee("edit_trim_clip", item_id=shot.uid, **args)
@@ -271,16 +356,37 @@ class ForecastTest(ForecastCase):
         timeline = broadcast_timeline(self.resolve, length=10)  # 20 fields each
         shot, before = self.item(1), self.item(0)
         told = await self.foresee("edit_trim_clip", item_id=shot.uid, trim_start_frames=-12, trim_end_frames=24)
-        self.assertEqual((told.ends[shot.uid], told.hit[0]), ((timeline.first + 8, timeline.first + 16), before.uid))
+        self.assertIn("トリムできません", told.refusal)
+        self.assertIn(before.uid, told.hit)
+        original = (await self.board()).tracks
+        self.assertFalse(self.act("edit_trim_clip", told.send)["ok"])
+        self.assertEqual((await self.board()).tracks, original)
+        self.clear(0)
         self.assertTrue(self.act("edit_trim_clip", told.send)["ok"])
-        self.assertEqual((before.end, shot.start, shot.end), (timeline.first + 8, timeline.first + 8, timeline.first + 16), "what the longer clip covered is gone")
-        shot = self.item(3)
-        start, end = shot.start, shot.end
+        self.assertEqual((shot.start, shot.end), (timeline.first + 8, timeline.first + 16))
+        shot = self.item(2)
         self.assertIn("を全部削る指定です", (await self.foresee("edit_trim_clip", item_id=shot.uid, trim_start_frames=20)).refusal)
         told = await self.foresee("edit_trim_clip", item_id=shot.uid, trim_start_frames=20, trim_end_frames=-40)
-        self.assertEqual((told.refusal, len(told.hit)), ("", 6), "two clips behind it, with two sounds each")
-        self.assertTrue(self.act("edit_trim_clip", told.send)["ok"])
-        self.assertEqual((shot.start, shot.end), (start + 20, end + 40))
+        self.assertIn("トリムできません", told.refusal)
+        self.assertEqual(len(told.hit), 6, "two clips behind it, with two sounds each")
+        original = (await self.board()).tracks
+        self.assertFalse(self.act("edit_trim_clip", told.send)["ok"])
+        self.assertEqual((await self.board()).tracks, original)
+
+    async def test_retimed_and_reversed_clips_are_flagged_but_still_editable(self):
+        self.studio(fps="29.97")
+        broadcast_timeline(self.resolve, count=1)
+        shot, sound = self.item(0), self.sound(0)
+        self.assertEqual((await self.foresee("edit_trim_clip", item_id=shot.uid, trim_end_frames=2)).warnings, [])
+        sound.source_end = sound.source - 30
+        for tool, args in (("edit_trim_clip", {"item_id": shot.uid, "trim_end_frames": 2}),
+                           ("edit_move_clip", {"item_id": shot.uid, "position_sec": 10}),
+                           ("edit_delete_clips", {"item_ids": [shot.uid]})):
+            told = await self.foresee(tool, **args)
+            self.assertEqual((told.refusal, told.retimed), ("", [sound.uid]))
+            self.assertIn(sound.name, told.warnings[-1])
+        told = await self.foresee("edit_trim_clip", item_id=shot.uid, trim_end_frames=2, update_linked=False)
+        self.assertEqual(told.retimed, [])
 
     async def test_linked_clips_on_one_track(self):
         """Longer by the same length, one would cover the other."""
@@ -290,6 +396,15 @@ class ForecastTest(ForecastCase):
         told = await self.foresee("edit_trim_clip", item_id=one.uid, trim_end_frames=-10)
         self.assertRegex(told.refusal, "^リンクしたクリップどうし.*重なります。V1 だけをトリムするときは")
         self.assertEqual((await self.foresee("edit_trim_clip", item_id=one.uid, trim_end_frames=10)).refusal, "")
+
+        board = await self.board()
+        board.clips[one.uid][1]["start"] += 30
+        board.clips[one.uid][1]["end"] -= 15
+        board.clips[one.uid][1]["linked"] = [other.uid]
+        args = {"item_id": one.uid, "trim_start_frames": -10, "trim_end_frames": -10}
+        self.assertIn("リンクしたクリップどうし", foresee("edit_trim_clip", args, board, []).refusal)
+        board.clips[one.uid][1]["linked"] = ["missing"]
+        self.assertIn("見つからない", foresee("edit_trim_clip", args, board, []).refusal)
 
     async def test_fields_are_kept_together(self):
         """Half a frame less makes picture and sound end in different places."""
@@ -473,7 +588,7 @@ class ForecastTest(ForecastCase):
                 self.assertGreaterEqual(needed, length)
                 for room, fits in ((needed, True), (needed - 1, False)):  # what is left of a count needs room as well
                     wall = {"id": "w", "name": "w", "type": "audio", "start": 90000 + room, "end": 99000}
-                    board = Board({"items": {"audio1": {"rows": [wall]}}, "format": fmt, "start": 90000, "end": 99000})
+                    board = Board({"items": {"audio1": {"locked": False, "rows": [wall]}}, "format": fmt, "start": 90000, "end": 99000})
                     told = foresee("edit_add_clips", {"clips": ["s"], "record_frame": 90000, **part}, board, [clip])
                     self.assertEqual("置けません" in told.refusal, not fits, (fps, interlaced, room, told.refusal))
 
@@ -764,6 +879,32 @@ class ForecastTest(ForecastCase):
 
 
 class ChatTest(ForecastCase):
+    async def test_server_readback_failure_stops_later_edits(self):
+        self.full(mode="auto")
+        name = "edit_trim_clip"
+        info, run = self.connection.handlers[name]
+
+        def lost(**args):
+            self.assertTrue(run(**args)["ok"])
+            return {"ok": False, "error": "Readback failed", "uncertain": True}
+
+        self.connection.handlers[name] = (info, lost)
+        shot = self.item()
+        end = shot.end
+        call = self.call(name, item_id=shot.uid, trim_end_frames=2)
+        self.fake.replies = [call, call, "確認してください。"]
+        await self.say("末尾を削って")
+        self.assertEqual(self.ran(), [name])
+        self.assertEqual(shot.end, end - 2)
+        first, second = self.entries("tool")
+        self.assertEqual((first["state"], second["state"]), ("uncertain", "skipped"))
+        self.assertIn("実行済みの可能性", first["summary"])
+
+    async def test_read_only_refusal_says_nothing_was_changed(self):
+        data = {"ok": False, "error_type": "PermissionError"}
+        text = changes.setback(data, None, False)
+        self.assertIn("読み取り専用", text)
+        self.assertIn("変更していません", text)
     def full(self, *replies, mode="always", **more):
         self.studio(**more)
         self.config = AppConfig(llm_base_url="http://127.0.0.1:1/v1", approval_mode=mode, tool_profile="full", enabled_tools=["timeline_create"])
@@ -780,17 +921,37 @@ class ChatTest(ForecastCase):
         await self.agent._task
         return shown, self.entries("tool")[-1]
 
-    async def test_overwriting_is_asked_for_in_every_mode(self):
-        """Only a longer clip can do that. Nothing is placed or moved onto another one (test_placing.py)."""
+    async def test_overwriting_is_refused_before_approval_in_every_mode(self):
+        for mode in ("auto", "destructive", "always"):
+            self.full(mode=mode)
+            original = (await self.board()).tracks
+            self.fake.replies = [self.call("edit_trim_clip", item_id=self.item().uid, trim_start_sec=-3), "中止しました。"]
+            await self.say("のばして")
+            entry = self.entries("tool")[0]
+            self.assertEqual((entry["state"], self.ran()), ("failed", []))
+            self.assertIn("のばした先に", entry["summary"])
+            self.assertIn("V1「島の灯台_PGM.mxf」", entry["summary"])
+            self.assertEqual((await self.board()).tracks, original)
+
+    async def test_speed_is_refused_even_when_bundled(self):
+        for args in ({"speed_percent": 0}, {"speed_percent": 50, "zoom_x": 2}, {"ripple_on_speed": True}):
+            self.full()
+            tool = "edit_clip_properties"
+            told = await self.foresee(tool, item_id=self.item().uid, **args)
+            self.assertIn("速度変更", told.refusal)
+            self.fake.replies = [self.call(tool, item_id=self.item().uid, **args), "中止しました。"]
+            await self.say("速度を変えて")
+            self.assertEqual((self.entries("tool")[0]["summary"], self.ran()), (told.refusal, []))
+
+    async def test_a_retimed_clip_gets_a_warning_before_an_automatic_trim(self):
         self.full(mode="auto")
-        longer, under = self.item(1), {x.uid for x in (self.item(0), self.sound(0))}
-        self.fake.replies = [self.call("edit_trim_clip", item_id=longer.uid, trim_start_sec=-3), "のばしました。"]
-        card, after = await self.answer()
-        self.assertEqual((card["risk"], set(card["hits"])), ("danger", under))
-        self.assertIn("上書きされて消えます", card["warnings"][0])
-        self.assertIn("V1「島の灯台_PGM.mxf」 01:00:00:00", next(row["value"] for row in card["rows"] if row["label"] == "上書きされるクリップ"))
-        self.assertEqual(after["state"], "done")
-        self.assertTrue(any(line.startswith("短くなった") for line in after["changes"]), after["changes"])
+        shot = self.item()
+        shot.source_end = shot.source + 100
+        self.fake.replies = [self.call("edit_trim_clip", item_id=shot.uid, trim_end_frames=2), "中止しました。"]
+        card, _ = await self.answer(approved=False)
+        self.assertIn("速度変更", card["warnings"][-1])
+        self.assertIn(shot.name, card["warnings"][-1])
+        self.assertEqual(self.ran(), [])
 
     async def test_a_trim_that_costs_nothing_runs_without_asking_in_auto_mode(self):
         self.full(mode="auto")

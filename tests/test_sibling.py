@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from uncheval.config import AppConfig
 from uncheval.contract import NEIGHBOURS, signature, unfit, written
 from uncheval.llm import estimate_tokens
 from uncheval.mcp_bridge import ToolInfo
@@ -27,7 +28,8 @@ SOURCE = Path(os.environ.get("UNCHEVAL_DAVINCI_MCP_SERVER_SRC") or Path(__file__
 
 def server():
     """Its module, without leaving anything behind in its folder."""
-    with mock.patch.object(sys, "path", [str(SOURCE), *sys.path]), mock.patch.object(sys, "dont_write_bytecode", True), mock.patch("logging.basicConfig"):
+    env = AppConfig(mcp_command="test-server").tools_program().env
+    with mock.patch.dict(os.environ, env), mock.patch.object(sys, "path", [str(SOURCE), *sys.path]), mock.patch.object(sys, "dont_write_bytecode", True), mock.patch("logging.basicConfig"):
         return importlib.import_module("uncheval_davinci_mcp_server.server")
 
 
@@ -61,7 +63,55 @@ class Through:
 
 @next_to_this
 class SiblingChatTest(Through, test_changes.ChatTest):
-    pass
+    async def test_chat_moves_to_empty_v2_and_back(self):
+        self.full(fps="29.97")
+        timeline = self.resolve.open.current
+        timeline.AddTrack("video")
+        shot = self.item()
+        original = list(timeline.video[0])
+        for destination in (2, 1):
+            self.fake.replies = [self.call("edit_move_clip", item_id=shot.uid, track_index=destination, move_linked=False), "完了"]
+            _, result = await self.answer()
+            self.assertEqual(result["state"], "done", result)
+            self.assertIn(shot, timeline.video[destination - 1])
+        self.assertEqual(timeline.video, [original, []])
+        self.assertEqual(self.ran(), ["edit_move_clip", "edit_move_clip"])
+
+    async def test_lost_reply_after_trim_stops_the_chat_from_trimming_twice(self):
+        self.full(mode="auto")
+        shot = self.item()
+        end, trim = shot.end, shot.SetRightOffset
+
+        def disconnect(*args):
+            trim(*args)
+            raise ConnectionError("lost reply")
+
+        shot.SetRightOffset = disconnect
+        await self.assert_single_trim(shot, end)
+
+    async def test_failed_resolve_readback_stops_the_chat_from_trimming_twice(self):
+        self.full(mode="auto")
+        shot = self.item()
+        end, trim = shot.end, shot.SetRightOffset
+
+        def lose_readback(*args):
+            done = trim(*args)
+            shot.timeline.GetItemListInTrack = lambda kind, index: None
+            shot.timeline.GetUniqueId = lambda: None
+            return done
+
+        shot.SetRightOffset = lose_readback
+        await self.assert_single_trim(shot, end)
+
+    async def assert_single_trim(self, shot, end):
+        call = self.call("edit_trim_clip", item_id=shot.uid, trim_end_frames=2)
+        self.fake.replies = [call, call, "確認してください。"]
+        await self.say("末尾を削って")
+        self.assertEqual(self.ran(), ["edit_trim_clip"])
+        self.assertEqual(shot.end, end - 2)
+        first, second = self.entries("tool")
+        self.assertEqual((first["state"], second["state"]), ("uncertain", "skipped"))
+        self.assertIn("実行済みの可能性", first["summary"])
 
 
 @next_to_this
@@ -89,7 +139,7 @@ class ToolListTest(unittest.TestCase):
         for name, info in self.tools.items():
             with self.subTest(name):
                 self.assertEqual((written(NEIGHBOURS[name]), signature(DEFINITIONS[name].schema)), (signature(info.schema),) * 2)
-        self.assertEqual(unfit(self.tools, "0.2.0"), {})
+        self.assertEqual(unfit(self.tools, server().__version__), {})
 
     def test_every_tool_is_classified(self):
         self.assertEqual([name for name in self.tools if name not in KNOWN], [])

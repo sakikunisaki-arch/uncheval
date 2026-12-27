@@ -178,6 +178,18 @@ class WithoutTest(ServerCase):
                 self.assertIn("接続が切れました", card["summary"])
                 self.assertNothingSent()
 
+    async def test_unreadable_timeline_blocks_extensions_and_speed_before_approval(self):
+        self.start()
+        self.official.state, self.official.error = "absent", "未接続"
+        for name, args, why in (
+            ("edit_trim_clip", {"trim_end_frames": -1}, "のばす先"),
+            ("edit_trim_clip", {"trim_start_sec": -1}, "のばす先"),
+            ("edit_clip_properties", {"zoom_x": 2, "speed_percent": 50}, "速度変更"),
+        ):
+            [card], asked = await self.turn((name, {"item_id": self.item().uid, **args}), "中止しました。")
+            self.assertEqual((card["state"], asked, self.ran(name)), ("failed", 0, []))
+            self.assertIn(why, card["summary"])
+
     async def test_without_the_server_of_resolve(self):
         """Other changes are still possible, but only after a question that says what nobody can see."""
         self.start()

@@ -1,7 +1,10 @@
 import asyncio
 import json
+import socket
 import unittest
+from unittest import mock
 
+import anyio
 import httpx
 import uvicorn
 
@@ -154,11 +157,35 @@ class AnswerTest(LLMCase):
     async def test_stopping_reaches_the_server_at_once(self):
         fake = FakeLLM([{"text": "あ" * 6000}], delay=0.02)
         server = uvicorn.Server(uvicorn.Config(fake.app, host="127.0.0.1", port=0, log_level="error"))
-        running = asyncio.create_task(server.serve())
-        async with asyncio.timeout(10):
-            while not server.started:
-                await asyncio.sleep(0.02)
-        port = server.servers[0].sockets[0].getsockname()[1]
+        listener = self.enterContext(socket.socket())
+        try:
+            listener.bind(("127.0.0.1", 0))
+        except PermissionError:
+            # No listening port in a sandbox. Keep real HTTP streaming and disconnect handling on both ends.
+            server.config.load()
+
+            def protocol():
+                return server.config.http_protocol_class(config=server.config, server_state=server.server_state, app_state={})
+
+            async def connect(**kwargs):
+                client, peer = socket.socketpair()
+                await asyncio.get_running_loop().connect_accepted_socket(protocol, peer)
+                return await anyio.abc.SocketStream.from_socket(client)
+
+            self.enterContext(mock.patch.object(anyio, "connect_tcp", connect))
+            port = 1234
+        else:
+            port = listener.getsockname()[1]
+            running = asyncio.create_task(server.serve(sockets=[listener]))
+
+            async def stop():
+                server.should_exit = True
+                await running
+
+            self.addAsyncCleanup(stop)
+            async with asyncio.timeout(10):
+                while not server.started:
+                    await asyncio.sleep(0.02)
         cfg = AppConfig(llm_base_url=f"http://127.0.0.1:{port}/v1")
         got = asyncio.Event()
         task = asyncio.create_task(LLMClient(lambda: cfg).chat(ASK, on_delta=lambda *_: got.set()))
@@ -170,8 +197,6 @@ class AnswerTest(LLMCase):
             await asyncio.sleep(0.01)
         self.assertEqual((task.cancelled(), fake.aborted), (True, 1))
         self.assertLess(asyncio.get_running_loop().time() - started, 1)
-        server.should_exit = True
-        await running
 
 
 class ParsingTest(unittest.TestCase):
