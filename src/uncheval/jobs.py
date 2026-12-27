@@ -435,15 +435,15 @@ class Jobs:
 
     async def _ask(self, job: dict[str, Any], label: str, done: int, total: int, system: str, user: Any, schema: dict[str, Any]) -> Any:
         """One question to the model, with a sign of life while it thinks."""
-        self._step(job, label, done, total, "モデルの応答を待っています")
+        self._step(job, label, done, total, "Waiting for the model")
         seen = {"thinking": 0, "text": 0, "at": 0.0}
 
         def on_delta(kind: str, piece: str) -> None:
             seen[kind] += len(piece)
             if time.monotonic() - seen["at"] > 0.4:
                 seen["at"] = time.monotonic()
-                state = "答えを書いています" if seen["text"] else "考えています"
-                self._step(job, label, done, total, f"{state}（{int(seen['thinking'] + seen['text']):,} 字）")
+                state = "Writing the answer" if seen["text"] else "Thinking"
+                self._step(job, label, done, total, f"{state} ({int(seen['thinking'] + seen['text']):,} chars)")
 
         return await self.llm.ask_json(system, user, schema, on_delta=on_delta)
 
@@ -540,7 +540,7 @@ class Jobs:
         unread = 0
         groups = [wanted[i : i + PICTURES_PER_QUESTION] for i in range(0, len(wanted), PICTURES_PER_QUESTION)]
         for g, group in enumerate(groups):
-            self._step(job, label, g, len(groups), "静止画を取り出しています")
+            self._step(job, label, g, len(groups), "Extracting stills")
             try:
                 frames = await self.api.frames(job["project"]["id"], clip, [frame for _, frame in group], 448)
             except ScriptFailure as exc:

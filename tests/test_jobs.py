@@ -1,9 +1,12 @@
 import asyncio
 import csv
 import io
+import itertools
 import json
+import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from uncheval import resolve_scripts as scripts
@@ -44,6 +47,17 @@ class DigestTest(StudioCase):
         with self.assertRaisesRegex(JobError, "内容が変わりました"):
             await self.jobs.build(view["id"], shown["ticket"])
         self.assertEqual(len(self.resolve.open.timelines), 1)
+
+    async def test_the_line_under_the_progress_bar_is_english(self):
+        self.studio()
+        told, ticks = [], itertools.count(1)
+        self.hub.publish = lambda topic, **news: told.append(((news.get("job") or {}).get("step") or {}).get("detail"))
+        with mock.patch("uncheval.jobs.time", SimpleNamespace(time=time.time, strftime=time.strftime, monotonic=lambda: next(ticks))):
+            await self.finished_job("digest")
+        shown = " / ".join(filter(None, told))
+        self.assertTrue(shown.isascii(), shown)
+        for words in (r"Waiting for the model", r"Thinking \([\d,]+ chars\)", r"Writing the answer \([\d,]+ chars\)", r"Extracting stills"):
+            self.assertRegex(shown, words)
 
     async def test_the_model_sees_only_parts_that_fit(self):
         self.studio(context=6000)
