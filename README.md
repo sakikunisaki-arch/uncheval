@@ -18,13 +18,13 @@ The window is in **English or Japanese**. A new installation starts in English.
 
 **UnCheval is made for Windows and macOS.**
 
-> **It has not been tried on macOS yet.** Everything so far was checked on Windows 11. See "[Known limits](#known-limits)".
+> **Only some actions have been checked on macOS.** With macOS 27.2.1 and DaVinci Resolve Studio 21.1.2, we checked removing silence, editing clips with changed speed, and cutting by speaker in 24.000 fps (non-drop-frame) footage, all from the chat. Everything else was checked on Windows 11. See "[Known limits](#known-limits)".
 
 ## Requirements
 
 | Item | Details |
 | --- | --- |
-| OS | Windows 11, or a Mac with Apple silicon (macOS 14 or later). It has not been tried on macOS yet. Some of the parts it needs do not exist for Intel Macs. |
+| OS | Windows 11, or a Mac with Apple silicon (macOS 14 or later). On macOS, only some actions have been checked, with 27.2.1. Some of the parts it needs do not exist for Intel Macs. |
 | DaVinci Resolve | **Studio 21.1 or later** (checked with 21.1.2). In Preferences → "System" → "General", set "External scripting using" to "Local". |
 | LLM server | LM Studio or another server with an OpenAI-compatible API. A context length of 16,000 tokens or more is recommended. If the model can read images, it also rates the picture and the strength of on-screen text. |
 | uv | Sets up the parts. Install it first, as described in the [official guide](https://docs.astral.sh/uv/). Python 3.12 is used; uv gets it if you do not have it. |
@@ -45,7 +45,7 @@ If you move the folder, run `start_win.bat` once more. It makes the shortcut aga
 
 No browser is used. The port is a free one chosen at every start, so it does not collide with other apps.
 
-### macOS (not tried yet)
+### macOS (only some actions checked)
 
 Double-click `start_mac.command`. It sets up the parts that are missing and opens the app. If it does not open, first run `chmod +x start_mac.command` in the Terminal. Only on Windows does the app ask before the window is closed during a job.
 
@@ -106,7 +106,8 @@ Ask for edits of the open timeline in your own words, such as "Delete the second
   The tracks that take the linked audio are checked too. If a single frame overlaps, or the target or the source cannot be read, the app gives the reason and does not run it.
 - Placing and moving between drop-frame rates (23.976, 29.97, 59.94 and so on) and non-drop-frame rates (24, 25, 30, 50, 60 and so on), and with sources whose frame rate is unknown, is not run.
   Audio files have no frame rate of their own, so they can go on either kind of timeline. The frame rate of Text+ and of clips whose source is gone from the media pool cannot be checked. Move them in Resolve.
-- **Stills** are not placed or moved from the chat, because this could not be checked with the real Resolve. Do it in Resolve. Stills cannot be chosen in the digest or in sorting either.
+- When you ask for **cuts by speaker** ("Cut only the interviewer's voice", for example), the model guesses who is speaking from what is said. It does not tell voices apart, so it may choose another person's words. Check the target before you agree.
+- Placing and moving **stills** is not supported in the chat. If you ask for it, the app gives the reason and does not run it. Do it in Resolve. Stills cannot be chosen in the digest or in sorting either.
 - After you agree, the app reads the target and the frame rate once more right before it sends the command. If they differ from what you were asked about, it stops.
 - If you name no range, the source is placed from its In to its Out point (all of it, if there are none).
 - An extension that would overwrite another clip is refused before approval. A ripple delete also cuts clips on other tracks at the same time, so those are shown as well. If there are markers in the time that is closed, the app tells you first.
@@ -193,7 +194,7 @@ When `UnCheval-DaVinci-MCP-Server` is connected, the names and arguments of its 
 
 ## Rules for safety
 
-**Duplicate the timeline before editing in chat and work on the copy.** In Resolve, we still need to verify how removing silence affects other tracks and whether edits preserve existing speed changes. We also need to check whether still images trigger unnecessary speed warnings. Check the result in Resolve before continuing.
+**Duplicate the timeline before editing in chat and work on the copy.** With macOS 27.2.1 and the real Resolve 21.1.2, we checked that removing silence keeps other tracks in sync and that edits preserve existing speed changes, but not for every kind of timeline. We have yet to check whether trimming or deleting still images triggers unnecessary speed warnings. Check the result in Resolve before continuing.
 
 - **It asks before changes.** By default, before anything that changes the project, it shows the target and what will change and how. You can change this in "Settings" → "Chat", but placing and moving clips, creating timelines, deleting, saving over, running scripts, and edits to clips flagged for possible speed changes are asked about in every setting.
 - **Placing and moving is not run if it cannot be checked.** The target and the frame rate are checked again after you agree, right before the command is sent. The app cannot prevent a collision if someone changes the same place in Resolve in the moment between the check and the change. Do not touch Resolve while you are being asked or while a change is running.
@@ -211,10 +212,11 @@ Not checked yet
 
 - It does work with a real local LLM. How good the drafts and verdicts are, and how long they take, is being tried now.
 - The English window and the English instructions were checked with a simulated Resolve and LLM, not yet with a real local LLM. The English texts have not been reviewed by a native speaker yet.
-- The app is meant to work on macOS, but this has not been tried yet. There is no start file for Linux.
+- On macOS (27.2.1), only removing silence, editing clips with changed speed, and cutting by speaker were checked, all from the chat. Nothing else has been checked there yet. There is no start file for Linux.
+- The positions of cuts by speaker were checked with the real Resolve only for 24.000 fps (non-drop-frame) footage. 23.976, 25 and 29.97 (drop-frame) fps were checked only in automated tests.
 - What happens when the connection to Resolve is lost or times out was checked only in tests with simulated servers.
 - That moves between kinds of frame rates are stopped was checked only with a simulated Resolve. That placing and creating timelines are stopped was also checked with the real one.
-- Transcription was checked with one Japanese program. Other programs, other languages, the automatic detection of the language, macOS and GPUs other than NVIDIA have not been checked.
+- The accuracy of the transcription was checked with one Japanese program. Other programs, other languages, the automatic detection of the language, macOS and GPUs other than NVIDIA have not been checked.
 - Projects with stills have not been checked with the real Resolve. Resolve 21.1.2 crashed once, right after a script that imported and examined a still. The cause is not known.
 
 Not possible
