@@ -270,4 +270,19 @@ sibling MCP server（`davinci-resolve-mcp`）が並べて置かれていない�
 
 ## ライセンス
 
-MIT ライセンスです。[LICENSE](LICENSE) を見てください。
+UnCheval は MIT ライセンスです。[LICENSE](LICENSE) を見てください。
+
+次の部品とモデルは、このリポジトリに含めていません。準備のときに、それぞれの配布元からダウンロードします。ライセンスは、それぞれのものに従います。
+
+| 部品とモデル | 用途 | ライセンス |
+|---|---|---|
+| [Whisper large-v3](https://github.com/openai/whisper)（OpenAI） | 書き起こしのモデル | MIT（[Hugging Face の配布ページ](https://huggingface.co/openai/whisper-large-v3)では Apache 2.0） |
+| [faster-whisper-large-v3](https://huggingface.co/Systran/faster-whisper-large-v3)（Systran） | 上のモデルを変換したもの。アプリはこれを使います | MIT |
+| faster-whisper、CTranslate2、ONNX Runtime | 書き起こし | MIT |
+| PyAV | 音声の読み取り | BSD 3-Clause。Windows 版の配布物は、FFmpeg（LGPL）、x264 と x265（GPL）などを含みます |
+| NVIDIA cuBLAS、cuDNN、NVRTC | GPU での計算（Windows） | NVIDIA の使用許諾契約。オープンソースではありません |
+| pywebview、FastAPI、Uvicorn、HTTPX、MCP Python SDK、Pydantic、jsonschema | ウィンドウ、画面、通信 | MIT または BSD 3-Clause |
+
+ほかの部品は `uv.lock` にあります。ライセンスの文書は、多くの部品で `.venv\Lib\site-packages` の中の、名前が `.dist-info` で終わるフォルダーに入っています。
+
+`.venv` ごと人に渡すときや、部品を含むインストーラーを作るときは、部品を再配布することになります。NVIDIA の部品と、PyAV に含まれる FFmpeg、x264、x265 の条件を、先に確かめてください。
