@@ -300,7 +300,7 @@ class RateTest(PlacingCase):
         for fps in ("24", "29.97"):  # the rate of the timeline does not make them fit
             self.ready()
             still, asked = Clip("題字.png", fps, 1, "00:00:00:00", (1920, 1080), audio=()), []
-            for name in ("GetAudioMapping", "GetMarkInOut", "ExportFrame", "GetTranscription"):
+            for name in ("GetAudioMapping", "GetMarkInOut", "ExportFrame"):
                 setattr(still, name, lambda *_, name=name: asked.append(name))
             self.resolve.open.pool.root.clips.append(still)
             lying = Item("video", still, self.first + 900, self.first + 960, 0, 60)

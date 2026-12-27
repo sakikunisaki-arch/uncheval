@@ -11,8 +11,8 @@ const DEFAULTS = {
   sort: { brief: "", use_transcript: true, use_vision: true, min_confidence: 70, handle_seconds: 1, min_drop_seconds: 2 },
 };
 const TEXTS = {
-  digest: { words: "話の内容で選べます。聞き取りが悪いときは、外してください。", blind: "素材の全体から等間隔に取り出した、仮の案になります。" },
-  sort: { words: "話の内容で見分けます。聞き取りが悪いときは、外してください。", blind: "見分けられず、すべて「要確認」に入ります。" },
+  digest: { words: "話の内容で選べます。", blind: "素材の全体から等間隔に取り出した、仮の案になります。" },
+  sort: { words: "話の内容で見分けます。", blind: "見分けられず、すべて「要確認」に入ります。" },
 };
 const drafts = {}; // what was chosen and typed, until the work starts: a look at the settings must not lose it
 
@@ -104,7 +104,7 @@ export function startPage(area, kind, signal) {
     if (chosen.has(clip.id)) await read(clip);
   }
 
-  /** Look at the clip itself: is there a transcript, can its format be used? */
+  /** Look at the clip itself: does it have sound, can its format be used? */
   async function read(clip) {
     let details;
     try {
@@ -123,22 +123,23 @@ export function startPage(area, kind, signal) {
       return show(form, h("div", { class: "empty" }, h("p", {}, connectionProblem() ? "Resolve につながると、素材を選べます。" : kind === "digest" ? "左の一覧から素材を選んでください。" : "左の一覧から素材を選んでください。Ctrl キーを押しながら選ぶと、まとめて整理できます。")));
     }
     const model = app.llm;
-    const told = clips.filter((c) => c.transcript?.segments);
-    const silent = clips.filter((c) => c.read && !(values.use_transcript && c.transcript?.segments));
+    const { speech_problem: deaf } = app.state;
+    const silent = clips.filter((c) => c.read && !(values.use_transcript && !deaf && c.sound));
     const reading = clips.some((c) => !c.read && !c.problem);
     const sees = Boolean(model?.vision);
-    const words = told.length ? check("Resolve の文字起こしを使う", values.use_transcript, (on) => ((values.use_transcript = on), drawForm()), `${TEXTS[kind].words}${told.length < clips.length && !reading ? `ほかの ${clips.length - told.length} 本には、文字起こしがありません。` : ""}`) : null;
+    const words = check("音声を文字に起こして使う", values.use_transcript && !deaf, (on) => ((values.use_transcript = on), drawForm()), deaf ? `${deaf}README の「文字起こし」にある手順で用意すると、使えます。` : `${TEXTS[kind].words}このパソコンの中で書き起こします（Whisper large-v3）。初めての素材は、数分かかります。`);
+    words.box.disabled = Boolean(deaf);
     const vision = check("静止画も見て判断する", values.use_vision && sees, (on) => ((values.use_vision = on), drawForm()), sees ? "画の見どころと、テロップの強さを別々に評価します。" : !model || model.error ? "画像を読めるモデルにつながると使えます。" : "いまのモデルは画像を読めないため、使えません。");
     vision.box.disabled = !sees;
     vision.box.dataset.focus = "use_vision";
-    if (words) words.box.dataset.focus = "use_transcript";
+    words.box.dataset.focus = "use_transcript";
     const blind = silent.length && !(sees && values.use_vision) && !model?.error;
     const format = kind === "digest" && clips.length === 1 ? formatField(clips[0], formatChoice, (value) => (formatChoice = value)) : null;
     const ready = !reading && !clips.some((c) => c.problem);
     const go = (byHand) => (event) => doing(event.currentTarget, () => begin(byHand));
     redraw(form,
       h("div", { class: "start-chosen" }, clips.length === 1 ? h("h2", { title: clips[0].name }, clips[0].name) : h("h2", {}, `${clips.length} 本を順番に処理`),
-        h("p", {}, reading ? "素材の情報を読んでいます。" : clips.length === 1 ? [clips[0].format.label, `${clips[0].start_tc} – ${clips[0].end_tc}`, told.length ? `文字起こし ${told[0].transcript.segments} 区間` : clips[0].read ? "文字起こしなし" : ""].filter(Boolean).join("　") : clips.map((c) => c.name).join("、"))),
+        h("p", {}, reading ? "素材の情報を読んでいます。" : clips.length === 1 ? [clips[0].format.label, `${clips[0].start_tc} – ${clips[0].end_tc}`, clips[0].read && !clips[0].sound ? "音声なし" : ""].filter(Boolean).join("　") : clips.map((c) => c.name).join("、"))),
       clips.filter((c) => c.problem).map((c) => notice("error", `${c.name}: ${c.problem}`)),
       wishes,
       format && field("タイムラインの設定", format.el, "プロジェクトの設定に関係なく、この設定で作ります。"),
@@ -155,7 +156,7 @@ export function startPage(area, kind, signal) {
   }
 
   async function begin(byHand) {
-    const params = { ...values, cuts: values.cuts || 0, use_vision: values.use_vision && Boolean(app.llm?.vision) };
+    const params = { ...values, cuts: values.cuts || 0, use_transcript: values.use_transcript && !app.state.speech_problem, use_vision: values.use_vision && Boolean(app.llm?.vision) };
     const { ids } = await post("/api/jobs", { kind, clips: [...chosen.keys()], params, format: formatChoice, by_hand: byHand });
     delete drafts[kind];
     location.hash = `#/${kind}/${ids[0]}`;

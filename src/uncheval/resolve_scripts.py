@@ -81,7 +81,8 @@ def about(t):
 
 PROPS = {"FPS": "fps", "Frames": "frames", "Start TC": "start_tc", "End TC": "end_tc", "Resolution": "resolution",
          "Drop frame": "drop", "Field Dominance": "field", "Enable Deinterlacing": "deinterlace",
-         "Audio Ch": "audio_channels", "Type": "type", "Video Codec": "codec", "Format": "container", "Usage": "usage", "Duration": "duration"}
+         "Audio Ch": "audio_channels", "Type": "type", "Video Codec": "codec", "Format": "container", "Usage": "usage", "Duration": "duration",
+         "File Path": "path"}
 
 SHOWN = []
 def shown_fps():
@@ -216,7 +217,7 @@ for f, p in folders():
         path = p
         break
 d = clip_info(c, path)
-d.update({"audio_mapping": {}, "counts_fields": False, "transcript": {"segments": 0, "language": ""}})
+d.update({"audio_mapping": {}, "counts_fields": False})
 if lasts(d):
     d["audio_mapping"] = audio_mapping(c)
     # Resolve addresses interlaced clips by field. One index past the last frame tells which unit applies.
@@ -227,9 +228,6 @@ if lasts(d):
             d["counts_fields"] = bool((probe or {}).get("success"))
     except Exception:
         pass
-    segments = (c.GetTranscription() or {}).get("segments") or []
-    if segments:
-        d["transcript"] = {"segments": len(segments), "language": text((c.GetTranscription() or {}).get("language"))}
 result = d
 """
 
@@ -256,18 +254,6 @@ for r in A["refs"]:
     c, path = found[0]
     d = clip_info(c, path)
     result.append(dict(d, audio_mapping=audio_mapping(c), marks=marks(c)) if lasts(d) else d)
-"""
-
-TRANSCRIPT = r"""
-same_project()
-c = find_clips([A["clip_id"]])[A["clip_id"]]
-tr = c.GetTranscription() or {}
-seg = tr.get("segments") or []
-out = []
-for s in seg[A["offset"]:A["offset"] + A["limit"]]:
-    out.append([text(s.get("start")), text(s.get("end")), text(s.get("speaker")), text(s.get("text")),
-                [[text(w.get("start")), text(w.get("end")), text(w.get("text"))] for w in (s.get("words") or [])]])
-result = {"language": text(tr.get("language")), "total": len(seg), "segments": out}
 """
 
 FRAMES = r"""

@@ -26,8 +26,8 @@ def shape(fps, *, interlaced=False, drop=False, size=(1920, 1080)):
 class BuildCase(StudioCase):
     async def plan(self, name, seconds=20):
         clip = await self.clip(name)
-        if clip.raw["transcript"]["segments"]:
-            lines = build_lines(clip, (await self.api.transcript(self.resolve.open.uid, clip.id))["segments"])
+        if segments := (await self.hearing.listen(clip.path)).segments:
+            lines = build_lines(clip, segments)
             pool = without_overlaps([speech_candidate(0, lines, x.n, x.n, "話題", 1 + x.n % 5, "", clip) for x in lines if x.kind == "speech" and not x.unreliable])
             cuts, _ = make_plan(simple_order(pool, default_cut_count(seconds)), pool, target_frames(seconds, clip.format, clip), clip, lines)
         else:

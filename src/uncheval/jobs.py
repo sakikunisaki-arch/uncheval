@@ -24,6 +24,7 @@ from typing import Any
 from . import builder, digest, prompts, sorting
 from .config import data_dir, write_atomic
 from .events import EventHub
+from .hearing import Hearing, HearingError
 from .llm import LLMClient, LLMError, estimate_tokens
 from .mcp_bridge import ScriptFailure
 from .resolve_api import Clip, ResolveApi
@@ -82,8 +83,8 @@ class JobStore:
 
 
 class Jobs:
-    def __init__(self, api: ResolveApi, llm: LLMClient, hub: EventHub, store: JobStore | None = None) -> None:
-        self.api, self.llm, self.hub = api, llm, hub
+    def __init__(self, api: ResolveApi, llm: LLMClient, hub: EventHub, hearing: Hearing, store: JobStore | None = None) -> None:
+        self.api, self.llm, self.hub, self.hearing = api, llm, hub, hearing
         self.store = store or JobStore()
         self._jobs: dict[str, dict[str, Any]] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -192,7 +193,10 @@ class Jobs:
 
     @staticmethod
     def _heard(job: dict[str, Any]) -> bool:
-        """Whether the lines come from a transcript. Otherwise they are even steps, and nobody knows what is said there."""
+        """Whether the lines come from a transcript. Otherwise they are even steps, and nobody knows what is said there.
+
+        Older jobs do not say so, but tell of the transcript of Resolve, which was used then.
+        """
         return job.get("heard", bool((job["clip_raw"].get("transcript") or {}).get("segments")))
 
     @staticmethod
@@ -342,9 +346,11 @@ class Jobs:
 
     async def delete(self, job_id: str) -> None:
         await self.stop(job_id)
-        self.get(job_id)
+        speech = self.get(job_id).get("speech")
         self.store.delete(job_id)
         self._jobs.pop(job_id, None)
+        if speech and all(job.get("speech") != speech for job in self._jobs.values()):
+            self.hearing.forget(speech)
         self.hub.publish("job_deleted", job_id=job_id)
 
     # -- running -------------------------------------------------------------------------------
@@ -409,14 +415,36 @@ class Jobs:
         if wanted:
             clip = await self.api.clip(job["project"]["id"], job["clip"]["id"])
             job["clip"], job["clip_raw"] = clip.to_dict(), clip.raw
-            if (clip.raw.get("transcript") or {}).get("segments"):
-                data = await self.api.transcript(job["project"]["id"], clip.id)
-                lines, heard = build_lines(clip, data["segments"]), True
+            if segments := await self._listen(job, clip):
+                lines, heard = build_lines(clip, segments), True
         if not heard and (not known or before):
             lines = lines_without_transcript(clip)
         if known and lines is not known:
             self._move_to(job, lines)
         job["lines"], job["heard"] = [line.to_dict() for line in lines], heard
+
+    async def _listen(self, job: dict[str, Any], clip: Clip) -> list[Any]:
+        """What is said in the material. Nothing, with a warning, when it cannot be written down: the pictures are still there."""
+        if not clip.has_sound:
+            return []
+        told = 0.0
+
+        def progress(share: float, text: str) -> None:
+            nonlocal told
+            if time.monotonic() - told > 0.4:
+                told = time.monotonic()
+                self._step(job, "音声を書き起こしています", int(share * 100), 100 if share else 0, text)
+
+        try:
+            heard = await self.hearing.listen(clip.path, progress, keep=True)
+        except HearingError as exc:
+            job["warnings"].append(f"文字起こしを使っていません。{exc}")
+            return []
+        job["speech"] = heard.key
+        if heard.seconds and abs(heard.seconds - clip.frames / clip.rate.exact) > 1:
+            job["warnings"].append("文字起こしを使っていません。素材の長さが、もとのファイルと違うため、時刻を合わせられません（サブクリップや、fps を変えた素材など）。")
+            return []
+        return heard.segments
 
     def _move_to(self, job: dict[str, Any], lines: list[Line]) -> None:
         """The transcript was made after the first run, or is no longer wanted: keep the work, on the new lines."""

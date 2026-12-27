@@ -91,29 +91,22 @@ INTERVIEW = [
 ]
 
 
-def speech(script: list[tuple[str, str, float]], rate: Rate, fields: bool, start: int, drop: bool, total: int) -> list[dict[str, Any]]:
-    """Transcript segments with word timing, in the timecode unit that Resolve uses."""
-    unit = rate.doubled() if fields else rate
-    factor = 2 if fields else 1
-
-    def tc(seconds: float) -> str:
-        return frames_to_tc(start * factor + round(seconds * float(unit.exact)), unit, drop)
-
+def speech(script: list[tuple[str, str, float]], end: float) -> list[list[Any]]:
+    """What Whisper would make of it: segments with word timing in seconds, each a little too short at its end."""
     segments, at = [], 0.8
-    end = total / float(rate.exact)
     while script:
-        for speaker, sentence, gap in script:
+        for _, sentence, gap in script:
             if not sentence:
-                segments.append({"start": tc(at), "end": tc(at + gap), "speaker": "", "text": "(...)", "words": [{"start": tc(at), "end": tc(at + gap), "text": "(...)"}]})
                 at += gap
                 continue
             per_char = 0.025 if "※" in sentence else 0.145
             words, first = [], at
             for piece in re.findall(r"[^、。]{1,3}[、。]*", sentence):
                 length = len(piece) * per_char
-                words.append({"start": tc(at), "end": tc(at + length), "text": piece})
+                words.append([at, at + length, piece])
                 at += length
-            segments.append({"start": tc(first), "end": tc(at), "speaker": speaker, "text": sentence, "words": words})
+            words[-1][1] = max(words[-1][0] + 0.02, at - 0.15)
+            segments.append([first, words[-1][1], sentence, words])
             at += gap
             if at > end - 12:
                 return segments
@@ -508,6 +501,7 @@ class Clip:
             "Resolution": f"{self.size[0]}x{self.size[1]}" if self.size else "", "Drop frame": "1" if self.drop else "0",
             "Field Dominance": "Auto", "Enable Deinterlacing": "1" if self.fields else "0", "Audio Ch": str(sum(2 if a == "stereo" else 1 for a in self.audio)),
             "Type": "タイムライン" if self.timeline else "ビデオ + オーディオ", "Video Codec": self.codec, "Format": "MXF", "Usage": str(self.used),
+            "File Path": "" if self.timeline else f"M:/素材/{self.name}",
         }
         return props if name is None else props.get(name, "")
 
@@ -528,11 +522,6 @@ class Clip:
             tracks[str(n)] = {"channel_idx": list(range(channel, channel + width)), "mute": False, "type": kind}
             channel += width
         return json.dumps({"embedded_audio_channels": channel - 1, "linked_audio": {}, "track_mapping": tracks})
-
-    def GetTranscription(self, nested=False):
-        if not self.script:
-            return {}
-        return {"language": "ja", "segments": speech(self.script, self.rate, self.fields, self.first, self.drop, self.frames)}
 
     def ExportFrame(self, offset, options=None):
         unit = 2 if self.fields else 1

@@ -422,6 +422,7 @@ class StudioToolsTest(AgentCase):
         self.studio()
         clip = await self.clip("映像のみ_50p.mov")
         self.assertFalse((await self.agent.studio.call("studio_read_transcript", {"clip_id": clip.id})).ok)
+        self.source(clip.name).audio = ["stereo"]
         self.source(clip.name).script = [("A", "いま文字起こしをしました。", 1.0)]
         result = await self.agent.studio.call("studio_read_transcript", {"clip_id": clip.id})
         self.assertTrue(result.ok, result.error)
@@ -442,7 +443,7 @@ class StudioToolsTest(AgentCase):
         self.studio()
         clip = {"clip_id": (await self.clip("映像のみ_50p.mov")).id}
         told = (await self.agent.studio.call("studio_read_transcript", clip)).error
-        self.assertRegex(told, r"文字起こしがありません.*studio_look に行番号（1〜12。")
+        self.assertRegex(told, r"文字起こしがありません（聞き取れる発話がない）。.*studio_look に行番号（1〜12。")
         self.assertEqual(len((await self.agent.studio.call("studio_look", {**clip, "lines": [1, 6, 12]})).images), 3)
         built = await self.agent.studio.call("studio_build_timeline", {**clip, "name": "画だけ", "cuts": [{"from_line": 1}, {"from_line": 12}]})
         self.assertTrue(built.ok and built.data["verified"], built)
@@ -530,7 +531,7 @@ class StudioToolsTest(AgentCase):
         self.resolve.open = self.resolve.projects["別の番組"]
         result = await self.agent.studio.call("studio_read_transcript", {"clip_id": clip.id})
         self.assertFalse(result.ok)
-        self.assertNotIn(scripts.TRANSCRIPT, str(self.connection.calls[-1]))
+        self.assertEqual(self.hearing.asked, [])
 
 
 if __name__ == "__main__":

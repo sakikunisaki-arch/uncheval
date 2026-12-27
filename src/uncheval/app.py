@@ -23,6 +23,7 @@ from .agent import Agent, ChatError
 from .config import AppConfig, data_dir, load_config, patched, save_config
 from .contract import unfit
 from .events import EventHub
+from .hearing import Hearing
 from .jobs import JobError, Jobs
 from .llm import LLMClient, LLMError
 from .mcp_bridge import MCPConnection, ScriptFailure
@@ -60,8 +61,9 @@ class Studio:
         self.llm = LLMClient(lambda: self.config)
         self.api = ResolveApi(self.official)
         self.api.on_news = lambda: self.hub.publish("resolve", state=self.api.pulse, error=self.api.pulse_error)
-        self.agent = Agent(lambda: self.config, self.llm, self.primary, self.api, self.hub)
-        self.jobs = Jobs(self.api, self.llm, self.hub)
+        self.hearing = Hearing()
+        self.agent = Agent(lambda: self.config, self.llm, self.primary, self.api, self.hub, self.hearing)
+        self.jobs = Jobs(self.api, self.llm, self.hub, self.hearing)
 
     def _connections(self) -> tuple[MCPConnection, MCPConnection]:
         """Resolve's own server (scripts) and the tool server of the chat. They may be the same, and each may be missing."""
@@ -140,6 +142,7 @@ class Studio:
             "resolve": {"state": self.api.pulse, "error": self.api.pulse_error},
             "chat": self.agent.snapshot(),
             "jobs": self.jobs.list(),
+            "speech_problem": self.hearing.problem(),
             "native": self.save_dialog is not None,
             **self.config_view(),
         }

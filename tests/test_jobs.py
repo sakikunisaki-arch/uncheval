@@ -125,7 +125,7 @@ class DigestTest(StudioCase):
     async def test_a_transcript_that_is_not_wanted_is_not_used(self):
         self.studio()
         view = await self.finished_job("digest", use_transcript=False)
-        self.assertGreater(view["clip"]["transcript"]["segments"], 0)
+        self.assertEqual((view["clip"]["sound"], self.hearing.asked), (True, []), "nobody listened")
         self.assertEqual((view["error"], view["heard"], {x["kind"] for x in view["lines"]}, {c["kind"] for c in view["plan"]["cuts"]}), (None, False, {"silence"}, {"picture"}))
         self.assertNotIn("灯台", json.dumps([r["messages"][1:] for r in self.fake.requests], ensure_ascii=False).replace("島の灯台_PGM.mxf", ""), "what is said never reaches the model")
         shown = await self.jobs.preview(view["id"])
@@ -182,12 +182,12 @@ class DigestTest(StudioCase):
         await self.jobs._tasks[job]
         self.assertFalse(self.jobs.view(job)["heard"])
         clip = self.source(SILENT)
-        clip.script = [("A", "いま文字起こしをしました。", 1.0), ("", "", 6.0), ("A", "二つ目の話です。", 1.0)]
+        clip.audio, clip.script = ["stereo"], [("A", "いま文字起こしをしました。", 1.0), ("", "", 6.0), ("A", "二つ目の話です。", 1.0)]
         self.jobs.start(job, by_hand=True)
         await self.jobs._tasks[job]
         view = self.jobs.view(job)
         self.assertIn("いま文字起こしをしました。", [line["text"] for line in view["lines"]])
-        self.assertEqual((view["warnings"], view["clip"]["transcript"]["segments"] > 0), ([], True))
+        self.assertEqual((view["warnings"], view["heard"]), ([], True))
         lines = {line["n"]: line for line in view["lines"]}
         self.assertEqual([(c["start"], c["end"]) for c in view["plan"]["cuts"]], [(c["start"], c["end"]) for c in cuts], "the cuts stay where they were")
         for cut in view["plan"]["cuts"]:
@@ -302,7 +302,7 @@ class SortingTest(StudioCase):
         view = await self.finished_job("sort", SILENT, by_hand=True)
         self.jobs.decide(view["id"], [(1, 3)], "drop")
         clip = self.source(SILENT)
-        clip.script = [("A", "話しています。", 0.5)] * 12
+        clip.audio, clip.script = ["stereo"], [("A", "話しています。", 0.5)] * 12
         self.jobs.start(view["id"], by_hand=True)
         await self.jobs._tasks[view["id"]]
         after = self.jobs.view(view["id"])
@@ -476,16 +476,17 @@ class KeepingTest(StudioCase):
     async def test_jobs_survive_a_restart(self):
         self.studio()
         view = await self.finished_job("digest")
-        again = Jobs(self.api, self.llm, self.hub)
+        again = Jobs(self.api, self.llm, self.hub, self.hearing)
         self.assertEqual(again.view(view["id"])["plan"], self.jobs.view(view["id"])["plan"])
 
     async def test_a_job_from_before_a_setting_existed(self):
         self.studio()
         view = await self.finished_job("digest")
         saved = self.jobs.get(view["id"])
-        del saved["params"]["use_transcript"], saved["heard"]
+        del saved["params"]["use_transcript"], saved["heard"], saved["speech"]
+        saved["clip_raw"]["transcript"] = {"segments": 40, "language": "ja"}  # of Resolve
         self.jobs.store.save(saved)
-        again = Jobs(self.api, self.llm, self.hub)
+        again = Jobs(self.api, self.llm, self.hub, self.hearing)
         self.assertEqual((again.view(view["id"])["params"]["use_transcript"], again.view(view["id"])["heard"]), (True, True))
         self.assertEqual(again.view(view["id"])["plan"], view["plan"])
 
@@ -495,17 +496,17 @@ class KeepingTest(StudioCase):
         path = Path(self.home) / "jobs" / f"{view['id']}.json"
         saved = json.loads(path.read_text(encoding="utf-8"))
         path.write_text(json.dumps({**saved, "state": "building"}), encoding="utf-8")
-        job = Jobs(self.api, self.llm, self.hub).view(view["id"])
+        job = Jobs(self.api, self.llm, self.hub, self.hearing).view(view["id"])
         self.assertEqual((job["state"], job["error"]["code"]), ("ready", "build"), "asking the model again would not help")
         path.write_text(json.dumps({**saved, "state": "working"}), encoding="utf-8")
-        self.assertEqual(Jobs(self.api, self.llm, self.hub).view(view["id"])["error"]["code"], "interrupted")
+        self.assertEqual(Jobs(self.api, self.llm, self.hub, self.hearing).view(view["id"])["error"]["code"], "interrupted")
 
     async def test_broken_files_and_strange_ids(self):
         self.studio()
         folder = Path(self.home) / "jobs"
         folder.mkdir()
         (folder / "20260101-000000-aaaaaa.json").write_text("{", encoding="utf-8")
-        self.assertEqual(Jobs(self.api, self.llm, self.hub).list(), [])
+        self.assertEqual(Jobs(self.api, self.llm, self.hub, self.hearing).list(), [])
         for bad in ("../config", "x/../../y", "", "UPPER-CASE"):
             with self.assertRaises(JobError, msg=bad):
                 JobStore().load(bad)
@@ -547,7 +548,7 @@ class DamagedFileTest(StudioCase):
         (folder / "list.json").write_text("[1, 2]", encoding="utf-8")
         whole = json.loads((folder / f"{view['id']}.json").read_text(encoding="utf-8"))
         (folder / "old-one.json").write_text(json.dumps({**{k: v for k, v in whole.items() if k != "clip_raw"}, "id": "old-one"}), encoding="utf-8")
-        self.assertEqual([job["id"] for job in Jobs(self.api, self.llm, self.hub).list()], [view["id"]])
+        self.assertEqual([job["id"] for job in Jobs(self.api, self.llm, self.hub, self.hearing).list()], [view["id"]])
         self.assertEqual(len(list(folder.glob("*.json"))), 4, "nothing is thrown away")
 
 
@@ -630,7 +631,7 @@ class BuildRecordTest(StudioCase):
         with self.assertRaises(asyncio.CancelledError):
             await self.jobs.build(view["id"], ticket)
         self.connection.before_script = None
-        again = Jobs(self.api, self.llm, self.hub)
+        again = Jobs(self.api, self.llm, self.hub, self.hearing)
         job = again.view(view["id"])
         self.assertIn("作成中に終了", job["error"]["message"])
         self.assertEqual((job["state"], job["error"]["code"], job["build"]), ("ready", "build", None))

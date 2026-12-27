@@ -24,6 +24,7 @@ from uncheval.timecode import Rate, tc_to_frames
 
 from .fakes.connection import FakeConnection
 from .fakes.fake_resolve import Timeline, demo
+from .fakes.hearing import FakeHearing
 from .fakes.llm_server import FakeLLM
 from .fakes.tools import sibling_tools
 
@@ -75,8 +76,9 @@ class StudioCase(HomeCase, unittest.IsolatedAsyncioTestCase):
         self.fake = FakeLLM(replies, **llm)
         self.llm = LLMClient(lambda: self.config, httpx.ASGITransport(app=self.fake.app))
         self.hub, self.api = EventHub(), ResolveApi(self.official)
-        self.jobs = Jobs(self.api, self.llm, self.hub)
-        self.agent = Agent(lambda: self.config, self.llm, self.connection, self.api, self.hub)
+        self.hearing = FakeHearing(self._material)
+        self.jobs = Jobs(self.api, self.llm, self.hub, self.hearing)
+        self.agent = Agent(lambda: self.config, self.llm, self.connection, self.api, self.hub, self.hearing)
         self.addCleanup(setattr, chat, "SETTLE", chat.SETTLE)
         chat.SETTLE = 0
 
@@ -95,6 +97,12 @@ class StudioCase(HomeCase, unittest.IsolatedAsyncioTestCase):
                     return clip
             folders += folder.folders
         raise LookupError(name)
+
+    def _material(self, name: str) -> Any:
+        try:
+            return self.source(name)
+        except LookupError:
+            return None
 
     async def finished_job(self, kind: str, name: str = PROGRAMME, *, by_hand: bool = False, **params: Any) -> dict[str, Any]:
         job = await self.jobs.create(kind, (await self.clip(name)).id, params)

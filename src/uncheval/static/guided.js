@@ -106,10 +106,10 @@ function jobPage(area, kind, id, signal) {
     const busy = BUSY.includes(view.state);
     const clip = view.clip;
     const ready = kind === "digest" ? view.plan.cuts.length : view.blocks.length;
-    const words = view.clip.transcript?.segments;
-    const heard = !view.params.use_transcript ? "文字起こしは使わない" : words ? `文字起こし ${words} 区間` : "文字起こしなし";
+    const spoken = view.heard ? view.lines.filter((line) => line.kind === "speech").length : 0;
+    const heard = spoken ? `文字起こし ${spoken} 行` : !view.params.use_transcript ? "文字起こしは使わない" : busy && !view.lines.length ? "" : "文字起こしなし";
     redraw(head,
-      h("div", { class: "job-title" }, h("h1", { title: view.title }, view.title), h("p", {}, [clip.format.label, `長さ ${length(clip.frames, clip.nominal)}`, heard].join("　"))),
+      h("div", { class: "job-title" }, h("h1", { title: view.title }, view.title), h("p", {}, [clip.format.label, `長さ ${length(clip.frames, clip.nominal)}`, heard].filter(Boolean).join("　"))),
       h("div", { class: "row" },
         button("", () => job.undo(true), { icon: "undo", title: "元に戻す（Ctrl+Z）", kind: "quiet", disabled: busy || !view.can_undo }),
         button("", () => job.undo(false), { icon: "redo", title: "やり直す（Ctrl+Y）", kind: "quiet", disabled: busy || !view.can_redo }),

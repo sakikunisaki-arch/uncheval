@@ -18,6 +18,7 @@ from .changes import FORESEEN, Board, Forecast, differences, foresee, in_frames,
 from .config import AppConfig
 from .contract import NEIGHBOURS
 from .events import EventHub
+from .hearing import Hearing
 from .llm import LLMClient, LLMError, ModelInfo, Reply, estimate_tokens, message_tokens, text_tool_calls
 from .mcp_bridge import MCPConnection, ScriptFailure, ToolInfo, ToolResult, error_text, maybe_done
 from .prompts import chat_system
@@ -55,9 +56,9 @@ class ChatError(Exception):
 
 
 class Agent:
-    def __init__(self, config: Callable[[], AppConfig], llm: LLMClient, primary: MCPConnection, api: ResolveApi, hub: EventHub) -> None:
+    def __init__(self, config: Callable[[], AppConfig], llm: LLMClient, primary: MCPConnection, api: ResolveApi, hub: EventHub, hearing: Hearing) -> None:
         self._config, self.llm, self.primary, self.api, self.hub = config, llm, primary, api, hub
-        self.studio = StudioTools(api)
+        self.studio = StudioTools(api, hearing)
         self.messages: list[dict[str, Any]] = []
         self.entries: list[dict[str, Any]] = []
         self.book = NameBook()

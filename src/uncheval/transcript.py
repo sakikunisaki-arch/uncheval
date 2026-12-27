@@ -1,4 +1,4 @@
-"""Turns a Resolve transcript into numbered lines that a small model can judge.
+"""Turns what was heard into numbered lines that a small model can judge.
 
 The model only ever sees and returns line numbers. Every time value stays on this side,
 so a wrong answer can pick a wrong line but can never invent a wrong timecode.
@@ -14,15 +14,17 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from .resolve_api import Clip
-from .timecode import seconds_to_frames, tc_to_frames
+from .timecode import seconds_to_frames
 
-SILENCE_MARK = "(...)"
 MAX_LINE_SECONDS = 7.0
 MIN_LINE_SECONDS = 1.0
 BREAK_GAP_SECONDS = 0.6
 SILENCE_SECONDS = 1.5
 #: Longer silences become several lines: minutes of pictures are not one thing.
 MAX_SILENCE_SECONDS = 10.0
+#: Whisper ends its words too early. Measured on 168 passages of a programme: with this, the ends within 0.1 seconds
+#: rose from 20 to 68 percent. Beginnings come early as well, but moving them would cut into more voices than it helps.
+LATE_END_SECONDS = 0.15
 
 _SENTENCE_END = re.compile(r"[。！？!?]$|\.$")
 _SOFT_END = re.compile(r"[、,，]$|(?:です|ます|した|ません|ですね|ますね|けど|から|ので)$")
@@ -53,7 +55,6 @@ class _Word:
     start: int
     end: int
     text: str
-    speaker: str
     segment: int
 
 
@@ -75,7 +76,7 @@ class _Draft:
 
 
 def build_lines(clip: Clip, segments: list[Any]) -> list[Line]:
-    """Speech lines of a few seconds each, plus silence lines, covering the whole clip."""
+    """Speech lines of a few seconds each, plus silence lines, covering the whole clip. The segments are those of hearing.Heard."""
     seconds = lambda s: max(1, seconds_to_frames(s, clip.rate))  # noqa: E731
     drafts: list[_Draft] = []
     current = _Draft()
@@ -86,7 +87,6 @@ def build_lines(clip: Clip, segments: list[Any]) -> list[Line]:
             length = previous.end - current.start
             if (
                 word.start - previous.end >= seconds(BREAK_GAP_SECONDS)
-                or word.speaker != previous.speaker
                 or (word.segment != last_segment and length >= seconds(MIN_LINE_SECONDS))
                 or (_SENTENCE_END.search(previous.text.strip()) and length >= seconds(MIN_LINE_SECONDS))
             ):
@@ -99,11 +99,14 @@ def build_lines(clip: Clip, segments: list[Any]) -> list[Line]:
 
     pieces = [piece for draft in drafts for piece in _split_long(draft, seconds(MAX_LINE_SECONDS), clip)]
     lines = [
-        Line(0, max(0, p.start), min(clip.frames, max(p.end, p.start + 1)), p.text, p.words[0].speaker)
+        Line(0, max(0, p.start), min(clip.frames, max(p.end, p.start + 1)), p.text)
         for p in pieces
         if p.text and p.start < clip.frames
     ]
-    return _finish(_with_silence(_without_overlap(lines), clip.frames, seconds(SILENCE_SECONDS), seconds(MAX_SILENCE_SECONDS)), clip)
+    lines = _without_overlap(lines)
+    for line, following in zip(lines, [x.start for x in lines[1:]] + [clip.frames], strict=True):
+        line.end = max(line.end, min(line.end + seconds(LATE_END_SECONDS), following))
+    return _finish(_with_silence(lines, clip.frames, seconds(SILENCE_SECONDS), seconds(MAX_SILENCE_SECONDS)), clip)
 
 
 def lines_without_transcript(clip: Clip) -> list[Line]:
@@ -129,27 +132,16 @@ def longest_silences(lines: list[Line], limit: int, clip: Clip) -> list[Line]:
 
 def _words(clip: Clip, segments: list[Any]) -> list[_Word]:
     out: list[_Word] = []
-    unit = 2 if clip.counts_fields else 1
-    origin = clip.start_frame * unit
-    day = tc_to_frames("23:59:59:00", clip.tc_rate, clip.drop) + clip.tc_rate.nominal
-
-    def offset(tc: str) -> float | None:
-        try:
-            frames = tc_to_frames(tc, clip.tc_rate, clip.drop) - origin
-        except ValueError:
-            return None
-        return (frames + day if frames < -clip.tc_rate.nominal * 60 else frames) / unit
-
-    for number, (start, end, speaker, text, words) in enumerate(segments):
+    rate = float(clip.rate.exact)
+    for number, (start, end, text, words) in enumerate(segments):
         for a, b, piece in words or [[start, end, text]]:
-            first, last = offset(a), offset(b)
-            if first is None or piece.strip() in ("", SILENCE_MARK):
+            if not piece.strip():
                 continue
-            begin = math.floor(first)
-            finish = math.ceil(last) if last is not None and last > first else begin + 1
+            begin = math.floor(a * rate + 1e-6)
+            finish = max(begin + 1, math.ceil(b * rate - 1e-6))
             # Alignment sometimes stretches one word over the music or silence that follows it.
             longest = seconds_to_frames(0.8 + 0.4 * len(piece.strip()), clip.rate)
-            out.append(_Word(begin, min(finish, begin + longest), piece, speaker, number))
+            out.append(_Word(begin, min(finish, begin + longest), piece, number))
     return out
 
 

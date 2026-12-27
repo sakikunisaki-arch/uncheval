@@ -25,7 +25,6 @@ from .timecode import STANDARD_RATES, Format, Rate, frames_to_tc, parse_resoluti
 log = logging.getLogger(__name__)
 
 SCRIPT_SECONDS = 55
-TRANSCRIPT_PAGE = 60
 
 _REASONS = {
     "PROJECT_CHANGED": "開いているプロジェクトが、この作業を始めたときのものと違います。元のプロジェクトを開いてから、もう一度実行してください。",
@@ -67,11 +66,6 @@ class Clip:
     @property
     def name(self) -> str:
         return self.raw["name"]
-
-    @property
-    def tc_rate(self) -> Rate:
-        """Unit of the timecodes that Resolve reports inside the clip (transcript)."""
-        return self.rate.doubled() if self.counts_fields else self.rate
 
     def runs_in(self, timeline: Rate) -> bool:
         """Whether a timeline with this rate can be made from this clip.
@@ -121,6 +115,16 @@ class Clip:
         return bool(self._sounds) or silent
 
     @property
+    def has_sound(self) -> bool:
+        """Whether there may be something to hear. Material that says nothing about its sound may have some."""
+        return bool(self.sound_tracks) or not self.sounds_known
+
+    @property
+    def path(self) -> str:
+        """The file. Empty for what is not one file, as a compound clip."""
+        return self.raw.get("path") or ""
+
+    @property
     def marked(self) -> bool:
         """Whether it has an In or Out point."""
         return any((self.raw.get("marks") or {}).values())
@@ -162,7 +166,7 @@ class Clip:
             "audio_tracks": [str(track.get("type") or "") for track in self._sounds],
             "audio_channels": self.raw.get("audio_channels") or "",
             "codec": self.raw.get("codec") or "",
-            "transcript": self.raw.get("transcript"),
+            "sound": self.has_sound,
         }
 
     @classmethod
@@ -363,15 +367,6 @@ class ResolveApi:
     async def find_clips(self, project_id: str, refs: list[str]) -> list[Clip | None]:
         """Media pool clips by id or name, looked up as the tool server does. None: not there, or not clear which one."""
         return [raw and Clip.of(raw) for raw in await self.run(scripts.FIND_CLIPS, project_id=project_id, refs=refs)]
-
-    async def transcript(self, project_id: str, clip_id: str) -> dict[str, Any]:
-        """All transcript segments, read in pages so that a long programme cannot time out."""
-        segments: list[Any] = []
-        while True:
-            page = await self.run(scripts.TRANSCRIPT, project_id=project_id, clip_id=clip_id, offset=len(segments), limit=TRANSCRIPT_PAGE)
-            segments += page["segments"]
-            if not page["segments"] or len(segments) >= page["total"]:
-                return {"language": page["language"], "segments": segments}
 
     async def frames(self, project_id: str, clip: Clip, wanted: list[int], size: int = 320) -> dict[int, str]:
         """JPEG pictures (base64) of source frames, by frame offset from the clip start."""

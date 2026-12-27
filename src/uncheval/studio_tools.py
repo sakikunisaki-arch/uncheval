@@ -9,6 +9,7 @@ from typing import Any
 
 from . import builder, digest
 from .changes import unfit
+from .hearing import Hearing, HearingError
 from .llm import estimate_tokens
 from .mcp_bridge import ScriptFailure, ToolInfo, ToolResult
 from .resolve_api import Clip, ResolveApi
@@ -33,7 +34,7 @@ TOOLS: dict[str, ToolInfo] = {
         ),
         _tool(
             "studio_read_transcript",
-            "素材の文字起こしを「行番号|時刻|長さ|発話」で返す。行番号は studio_look と studio_build_timeline で使う。",
+            "素材の文字起こしを「行番号|時刻|長さ|発話」で返す。初めての素材は、音声を書き起こすので数分かかる。行番号は studio_look と studio_build_timeline で使う。",
             {
                 "clip_id": _CLIP,
                 "from_line": {"type": "integer", "minimum": 1, "description": "読み始める行。省略すると1。続きがあるときは note で知らせる"},
@@ -89,8 +90,8 @@ ENVELOPE = 200
 
 
 class StudioTools:
-    def __init__(self, api: ResolveApi) -> None:
-        self.api = api
+    def __init__(self, api: ResolveApi, hearing: Hearing) -> None:
+        self.api, self.hearing = api, hearing
         self._lines: dict[tuple[str, str], tuple[Clip, list[Line]]] = {}
 
     async def call(self, name: str, args: dict[str, Any], room: int = 4000) -> ToolResult:
@@ -144,16 +145,16 @@ class StudioTools:
             },
         )
 
-    async def _material(self, clip_id: str) -> tuple[str, Clip, list[Line]]:
+    async def _material(self, clip_id: str, *, listen: bool = False) -> tuple[str, Clip, list[Line]]:
+        """The clip and its lines. `listen`: write down what is said, which takes minutes, unless that was done before."""
         project_id = await self.api.project_id()
         key = (project_id, clip_id)
         if key not in self._lines:
             clip = await self.api.clip(project_id, clip_id)
-            if (clip.raw.get("transcript") or {}).get("segments"):
-                data = await self.api.transcript(project_id, clip_id)
-                lines = build_lines(clip, data["segments"])
-            else:  # not kept: the transcript may be made during the conversation
-                return project_id, clip, lines_without_transcript(clip)
+            heard = await self.hearing.listen(clip.path) if listen and clip.has_sound else self.hearing.known(clip.path)
+            if not heard or not heard.segments or (heard.seconds and abs(heard.seconds - clip.frames / clip.rate.exact) > 1):
+                return project_id, clip, lines_without_transcript(clip)  # not kept: a transcript may be made during the conversation
+            lines = build_lines(clip, heard.segments)
             if len(self._lines) > 12:
                 self._lines.pop(next(iter(self._lines)))
             self._lines[key] = (clip, lines)
@@ -161,9 +162,14 @@ class StudioTools:
         return project_id, clip, lines
 
     async def _read_transcript(self, args: dict[str, Any], room: int) -> ToolResult:
-        _, clip, lines = await self._material(args["clip_id"])
-        if not (clip.raw.get("transcript") or {}).get("segments"):
-            return ToolResult(False, error=f"この素材には文字起こしがありません。studio_look に行番号（1〜{len(lines)}。素材を同じ長さに区切ったもの）を渡すと、画を見て選べます。")
+        why = "聞き取れる発話がない"
+        try:
+            project_id, clip, lines = await self._material(args["clip_id"], listen=True)
+        except HearingError as exc:
+            why = str(exc)
+            project_id, clip, lines = await self._material(args["clip_id"])
+        if (project_id, args["clip_id"]) not in self._lines:
+            return ToolResult(False, error=f"この素材には文字起こしがありません（{why.removesuffix('。')}）。studio_look に行番号（1〜{len(lines)}。素材を同じ長さに区切ったもの）を渡すと、画を見て選べます。")
         search = str(args.get("search") or "").strip()
         first, count = int(args.get("from_line") or 1), int(args.get("count") or len(lines))
         rows = [line for line in lines[first - 1 :] if search in line.text]

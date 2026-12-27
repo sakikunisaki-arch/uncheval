@@ -16,6 +16,7 @@ from uncheval.config import Program, config_file
 from uncheval.llm import LLMClient
 from uncheval.security import COOKIE, HEADER
 
+from .fakes.hearing import FakeHearing
 from .fakes.llm_server import FakeLLM
 from .helpers import HomeCase
 
@@ -36,7 +37,8 @@ class AppCase(HomeCase):
         config_file().parent.mkdir(parents=True, exist_ok=True)
         config_file().write_text(json.dumps({"llm_base_url": "http://127.0.0.1:9/v1", **settings}), encoding="utf-8")
         self.client = TestClient(create_app(TOKEN), base_url=BASE, headers={HEADER: "1"}, follow_redirects=False)
-        self.client.__enter__()
+        with mock.patch("uncheval.app.Hearing", FakeHearing):
+            self.client.__enter__()
         self.client.cookies.set(COOKIE, TOKEN)
 
     def close(self) -> None:

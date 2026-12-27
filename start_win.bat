@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 rem UnCheval を起動します。必要な部品がなければ、先に用意します。
-set CHECK=import sys, importlib.util as u; sys.exit(not all(map(u.find_spec, ('uncheval', 'webview', 'clr', 'fastapi', 'uvicorn', 'httpx', 'mcp', 'jsonschema'))))
+set CHECK=import sys, importlib.util as u; sys.exit(not all(map(u.find_spec, ('uncheval', 'webview', 'clr', 'fastapi', 'uvicorn', 'httpx', 'mcp', 'jsonschema', 'faster_whisper'))))
 ".venv\Scripts\python.exe" -c "%CHECK%" >nul 2>nul
 if not errorlevel 1 goto start
 
