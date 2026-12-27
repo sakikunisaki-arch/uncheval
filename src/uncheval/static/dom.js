@@ -29,6 +29,7 @@ const ICONS = {
   up: "M8 13V3.5M4 7.5l4-4 4 4",
   down: "M8 3v9.5M4 8.5l4 4 4-4",
   remove: "M4 4l8 8M12 4l-8 8",
+  trash: "M3 4.5h10M6 4.5V3h4v1.5M4.3 4.5l.7 8.5h6l.7-8.5M6.8 7v3.5M9.2 7v3.5",
   lock: "M4 7.5h8v6H4zM5.5 7.5V5a2.5 2.5 0 0 1 5 0v2.5",
   unlock: "M4 7.5h8v6H4zM5.5 7.5V5a2.5 2.5 0 0 1 4.8-1",
   plus: "M8 3v10M3 8h10",

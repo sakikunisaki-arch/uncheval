@@ -10,7 +10,9 @@ import { startPage } from "./start.js";
 import { api, app, get, listen, post } from "./store.js";
 import { duration, length, when } from "./time.js";
 
+const NAME = { digest: "ダイジェスト", sort: "素材整理" };
 const NEW = { digest: "新しいダイジェスト", sort: "新しい素材整理" };
+const KEPT = "Resolve に作成したタイムラインと素材は、そのまま残ります。";
 const BUSY = ["queued", "working", "building"];
 const stem = (name) => name.replace(/\.[A-Za-z0-9]{2,5}$/, "");
 const started = new Map(); // job -> when this window saw it start
@@ -36,6 +38,7 @@ export function guidedPage(root, kind, id, signal) {
     const open = app.state.resolve.state?.project?.id;
     const here = jobs.filter((job) => !open || job.project.id === open);
     const others = jobs.filter((job) => open && job.project.id !== open);
+    const idle = here.filter((job) => !BUSY.includes(job.state));
     const row = (job) =>
       h("a", { class: `rail-row ${job.id === id ? "current" : ""} ${BUSY.includes(job.state) ? "busy" : ""}`, href: `#/${kind}/${job.id}`, title: job.title, "aria-current": job.id === id ? "page" : undefined, data: { focus: job.id } },
         h("span", { class: "rail-name" }, stem(job.title)),
@@ -43,8 +46,15 @@ export function guidedPage(root, kind, id, signal) {
     redraw(rail,
       h("a", { class: `btn rail-new ${id ? "" : "current"}`, href: `#/${kind}/new`, data: { focus: "new" } }, NEW[kind]),
       h("div", { class: "rail-list" }, here.map(row),
+        idle.length > 1 && button("すべて消す", (event) => doing(event.currentTarget, () => clear(idle)), { icon: "trash", kind: "quiet rail-clear", small: true }),
         others.length ? h("details", { class: "rail-others", open: others.some((job) => job.id === id) }, h("summary", {}, `ほかのプロジェクト（${others.length}）`), others.map(row)) : null));
   };
+  /** What the list shows for the open project. Running work stays. */
+  async function clear(jobs) {
+    if (!(await ask({ title: `${NAME[kind]} ${jobs.length} 件を消します`, text: ["左の一覧の記録が消えます。実行中のものと「ほかのプロジェクト」の分は残ります。元には戻せません。", KEPT], yes: "すべて消す", danger: true }))) return;
+    for (const job of jobs) await api("DELETE", `/api/jobs/${job.id}`);
+    if (jobs.some((job) => job.id === id)) location.hash = `#/${kind}/new`;
+  }
   for (const topic of ["state", "job", "job_deleted", "resolve"]) listen(topic, draw, signal);
   draw();
   if (id) jobPage(area, kind, id, signal);
@@ -103,6 +113,7 @@ function jobPage(area, kind, id, signal) {
       h("div", { class: "row" },
         button("", () => job.undo(true), { icon: "undo", title: "元に戻す（Ctrl+Z）", kind: "quiet", disabled: busy || !view.can_undo }),
         button("", () => job.undo(false), { icon: "redo", title: "やり直す（Ctrl+Y）", kind: "quiet", disabled: busy || !view.can_redo }),
+        button("消す", (event) => doing(event.currentTarget, remove), { icon: "trash", title: `この${NAME[kind]}を消す`, kind: "quiet", disabled: view.state === "building" }),
         button("書き出す", (event) => openMenu(event.currentTarget, exports()), { icon: "open", kind: "menu-button", disabled: busy || !ready }),
         button("", (event) => openMenu(event.currentTarget, others(busy)), { icon: "more", title: "その他の操作", kind: "quiet" }),
         button(kind === "digest" ? "Resolve に作成" : "Resolve に確認用を作成", () => openBuild(job), { kind: "primary", disabled: busy || !ready })));
@@ -128,20 +139,16 @@ function jobPage(area, kind, id, signal) {
   const others = (busy) => [
     { label: kind === "digest" ? "モデルに案を作り直してもらう" : "モデルにもう一度判定してもらう", note: kind === "digest" ? "いまの案には「元に戻す」で戻れます" : "自分で決めた所は残ります", disabled: busy, run: again },
     kind === "sort" && { label: "完成した編集と突き合わせる", note: "使ったカットを落としていないか調べます", disabled: busy || !view.blocks.length, run: () => compareDialog(job) },
-    { label: "この作業を削除", note: "Resolve のタイムラインは消えません", danger: true, disabled: view.state === "building", run: remove },
   ];
   async function again() {
     if (kind === "digest" && view.plan.cuts.length && !(await ask({ title: "案を作り直します", text: "いまの案と、手で直した所が置き換わります。終わった後に「元に戻す」を押すと、いまの案に戻れます。", yes: "作り直す" }))) return;
     await job.start().catch(failed);
   }
   async function remove() {
-    if (!(await ask({ title: "この作業を削除します", text: ["案や判定の記録が消えます。元には戻せません。", "Resolve に作成したタイムラインと素材は、そのまま残ります。"], yes: "削除する", danger: true }))) return;
-    try {
-      await api("DELETE", `/api/jobs/${id}`);
-      location.hash = `#/${kind}/new`;
-    } catch (error) {
-      failed(error);
-    }
+    const busy = BUSY.includes(view.state) && "実行中なので、途中で止めて消します。";
+    if (!(await ask({ title: `この${NAME[kind]}を消します`, text: [busy, `${kind === "digest" ? "案" : "判定"}の記録が消えます。元には戻せません。`, KEPT].filter(Boolean), yes: "消す", danger: true }))) return;
+    await api("DELETE", `/api/jobs/${id}`);
+    location.hash = `#/${kind}/new`;
   }
 
   function drawNotes() {

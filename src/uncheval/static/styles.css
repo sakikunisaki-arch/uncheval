@@ -198,6 +198,7 @@ body:has(.composer) > .toasts { bottom: 112px; }
 .rail-row.current { background: var(--raised); border-color: var(--text); }
 .rail-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rail-meta { display: flex; justify-content: space-between; gap: 8px; color: var(--soft); font-size: 12px; }
+.rail-clear { margin: 8px; color: var(--soft); }
 .rail-others { margin-top: 10px; border-top: 1px solid var(--line); }
 .rail-others summary { padding: 8px 12px; color: var(--soft); font-size: 12px; }
 .area { min-height: 0; min-width: 0; display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); gap: 3px; }
