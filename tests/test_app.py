@@ -184,14 +184,14 @@ class ServersTest(AppCase):
         self.work()
         connections = self.state()["connections"]
         self.assertEqual((connections["official"]["state"], connections["primary"]["state"]), ("ready", "absent"))
-        self.assertIn("隣のフォルダーに davinci-resolve-mcp がありません", connections["primary"]["error"])
+        self.assertIn("sibling MCP server（davinci-resolve-mcp）がありません", connections["primary"]["error"])
         for name, usable in (("studio_build_timeline", True), ("edit_move_clip", False), ("edit_delete_clips", False)):
             row = self.tool(name)
-            self.assertEqual((row["on"], row["usable"], "davinci-resolve-mcp がありません" in row["reason"]), (usable, usable, not usable), name)
+            self.assertEqual((row["on"], row["usable"], "davinci-resolve-mcp）がありません" in row["reason"]), (usable, usable, not usable), name)
         self.talk({"text": "", "calls": [("edit_delete_clips", {"item_ids": ["x"]})]}, "できません。")
         notice, _, card, last = [e for e in self.say() if e["type"] != "user"]
         self.assertEqual((notice["code"], card["state"], last["text"]), ("limits", "failed", "できません。"))
-        self.assertIn("davinci-resolve-mcp がありません", card["summary"])
+        self.assertIn("davinci-resolve-mcp）がありません", card["summary"])
 
         self.client.patch("/api/config", json={"changes": {"max_steps": 60}})
         saved = json.loads(config_file().read_text(encoding="utf-8"))

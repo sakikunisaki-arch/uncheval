@@ -103,7 +103,7 @@ class ProgramsTest(HomeCase):
 
     def test_the_neighbour_is_started_only_when_it_is_ready(self):
         cfg = AppConfig(mcp_args=["--for", "a program of one's own"])
-        self.assertEqual((cfg.tools_program().command, cfg.tools_program().missing), ("", "隣のフォルダーに davinci-resolve-mcp がありません。"))
+        self.assertEqual((cfg.tools_program().command, cfg.tools_program().missing), ("", "sibling MCP server（davinci-resolve-mcp）がありません。このアプリのフォルダーと並べて置いてください。"))
         Path(self.beside, NEIGHBOUR).mkdir(parents=True)
         self.assertEqual(cfg.tools_program().command, "", "another Python would not have what it needs")
         self.assertIn(".venv がありません", cfg.tools_program().missing)

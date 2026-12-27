@@ -125,15 +125,15 @@ class BridgeTest(HomeCase, unittest.IsolatedAsyncioTestCase):
     async def test_nothing_to_start(self):
         """Without a program there is no process, no error, and one word about it, however often somebody looks."""
         told = []
-        c = MCPConnection("test", lambda: Program(missing="隣にありません。"), on_change=lambda: told.append(c.state))
+        c = MCPConnection("test", lambda: Program(missing="見つかりません。"), on_change=lambda: told.append(c.state))
         for _ in range(3):
             self.assertFalse(await c.start())
         self.assertFalse(await c.reach(5))
-        self.assertEqual((c.state, c.error, c.problem, told), ("absent", "隣にありません。", "隣にありません。", ["absent"]))
+        self.assertEqual((c.state, c.error, c.problem, told), ("absent", "見つかりません。", "見つかりません。", ["absent"]))
         self.assertEqual((await c.call("pid")).sent, False)
 
     async def test_a_server_that_is_put_there_later(self):
-        found = [Program(missing="隣にありません。")]
+        found = [Program(missing="見つかりません。")]
         c = MCPConnection("test", lambda: found[-1])
         await c.start()
         found.append(Program(SERVER[0], SERVER[1:], {"PYTHONPATH": os.getcwd()}))

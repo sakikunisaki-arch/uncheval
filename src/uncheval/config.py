@@ -83,8 +83,8 @@ def find_neighbour() -> Program:
     if python.is_file():
         return Program(str(python), ["-m", "davinci_resolve_mcp"])
     if folder.is_dir():
-        return Program(missing=f"隣の {NEIGHBOUR} は、まだ使えるようになっていません（.venv がありません）。")
-    return Program(missing=f"隣のフォルダーに {NEIGHBOUR} がありません。")
+        return Program(missing=f"sibling MCP server（{NEIGHBOUR}）は、まだ使えるようになっていません（.venv がありません）。")
+    return Program(missing=f"sibling MCP server（{NEIGHBOUR}）がありません。このアプリのフォルダーと並べて置いてください。")
 
 
 def detect_official_mcp_command() -> str:

@@ -112,7 +112,7 @@ function resolve(body, signal) {
   const env = h("textarea", { rows: 3, spellcheck: "false", value: Object.entries(cfg.mcp_env).map(([k, v]) => `${k}=${v}`).join("\n") });
   const status = h("div", { class: "stack", "aria-live": "polite" });
   const draw = () => {
-    show(status, [["official", "Resolve に付属のサーバー", "素材とタイムラインの読み取り、新しいタイムラインの作成に使います。"], ["primary", "編集ツールのサーバー（davinci-resolve-mcp）", "チャットでの細かい編集に使います。なくても、ほかの機能は使えます。"]].map(([key, label, use]) => {
+    show(status, [["official", "Resolve に付属のサーバー", "素材とタイムラインの読み取り、新しいタイムラインの作成に使います。"], ["primary", "sibling MCP server（davinci-resolve-mcp）", "チャットでの細かい編集に使います。なくても、ほかの機能は使えます。"]].map(([key, label, use]) => {
       const { state, error, tools, unfit } = app.state.connections[key];
       const ready = state === "ready";
       return h("div", { class: "server" }, h("i", { class: `dot ${state}` }),
@@ -124,7 +124,7 @@ function resolve(body, signal) {
     h("div", { class: "row" }, button("つなぎ直す", (event) => doing(event.currentTarget, () => post("/api/reconnect")))),
     folded("サーバーの場所",
       field("Resolve に付属のサーバー", official, "空欄なら、自動で見つけた場所を使います。"),
-      field("編集ツールのサーバー", command, "空欄なら、隣のフォルダーの davinci-resolve-mcp を使います。"),
+      field("sibling MCP server", command, "空欄なら、このアプリのフォルダーと並べて置いた davinci-resolve-mcp を使います。"),
       field("引数（1行に1つ）", args, "場所を指定したときだけ使います。"), field("環境変数（1行に1つ、名前=値）", env, "Resolve の場所を示すもの（RESOLVE_SCRIPT_API など）は、自動で付けます。"),
       h("div", { class: "row" }, button("保存してつなぎ直す", (event) => doing(event.currentTarget, async () => {
         const vars = Object.fromEntries(lines(env.value).map((t) => [t.slice(0, t.indexOf("=")).trim(), t.slice(t.indexOf("=") + 1).trim()]).filter(([k]) => k));
