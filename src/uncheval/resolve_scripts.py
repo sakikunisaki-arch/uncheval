@@ -81,7 +81,8 @@ def about(t):
 
 PROPS = {"FPS": "fps", "Frames": "frames", "Start TC": "start_tc", "End TC": "end_tc", "Resolution": "resolution",
          "Drop frame": "drop", "Field Dominance": "field", "Enable Deinterlacing": "deinterlace",
-         "Audio Ch": "audio_channels", "Type": "type", "Video Codec": "codec", "Format": "container", "Usage": "usage", "Duration": "duration"}
+         "Audio Ch": "audio_channels", "Type": "type", "Video Codec": "codec", "Format": "container", "Usage": "usage", "Duration": "duration",
+         "File Path": "path", "Sample Rate": "sample_rate"}
 
 SHOWN = []
 def shown_fps():

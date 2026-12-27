@@ -29,6 +29,7 @@ from .mcp_bridge import ScriptFailure
 from .resolve_api import Clip, ResolveApi
 from .timecode import Format, frames_to_tc, length_label, length_words, tc_to_frames
 from .transcript import Line, build_lines, line_for_model, lines_without_transcript, longest_silences
+from .xmeml import timeline_xml
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +38,8 @@ PICTURES_PER_QUESTION = 6
 PICTURES_PER_RUN = 96
 #: What every stored job has. A file without them is damaged or from another version.
 JOB_FIELDS = {"id", "kind", "title", "created", "updated", "state", "project", "clip", "clip_raw", "params", "format", "start_tc", "name", "lines", "warnings", "build", "leftovers"}
+#: How Resolve writes the place of a film that is a folder full of pictures: shot_[0001-0240].dpx
+NUMBERED_STILLS = re.compile(r"\[\d+-\d+\]\.(?:dpx|exr|tiff?|png|jpe?g|tga|dng|cin|bmp|jp2)$", re.IGNORECASE)
 CLOSED_WHILE_BUILDING = "タイムラインの作成中に終了しました。途中まで実行済みの可能性があります。Resolve に作りかけが残っていないか確認してください。"
 NOT_LOOKED = "画は確認していません。発話だけで判定しています（発話のない区間は「要確認」に入れています）。"
 
@@ -858,14 +861,14 @@ class Jobs:
         job = self.get(job_id)
         return await self.api.frames(job["project"]["id"], self._clip(job), offsets, size)
 
-    def export(self, job_id: str, kind: str) -> tuple[str, str]:
-        """File name and content of a CSV or EDL."""
+    async def export(self, job_id: str, kind: str) -> tuple[str, str, str]:
+        """File name and content of a CSV, or of an XML for other editing software, and what is missing in it."""
         job = self.get(job_id)
         stem = re.sub(r'[\\/:*?"<>|]', "_", job["name"] or job["title"])
         if kind == "csv":
-            return f"{stem}.csv", self._csv(job)
-        if kind == "edl":
-            return f"{stem}.edl", self._edl(job)
+            return f"{stem}.csv", self._csv(job), ""
+        if kind == "xml":
+            return f"{stem}.xml", *await self._xml(job)
         raise JobError("書き出しの形式が正しくありません。")
 
     def _csv(self, job: dict[str, Any]) -> str:
@@ -890,19 +893,33 @@ class Jobs:
                 )  # fmt: skip
         return "\ufeff" + out.getvalue()  # Excel needs the mark to read Japanese
 
-    def _edl(self, job: dict[str, Any]) -> str:
-        """CMX 3600, for other editing software. Dropped blocks are left out."""
-        clip, fmt = self._clip(job), self._format(job)
-        cuts, _ = self._build_input(job, "short")
+    async def _xml(self, job: dict[str, Any]) -> tuple[str, str]:
+        """The cuts as a timeline. Dropped blocks are left out."""
+        cuts, options = self._build_input(job, "short")
         if not cuts:
             raise JobError("書き出すカットがありません。")
-        if fmt.rate != clip.rate:
-            raise JobError(f"素材（{clip.rate.label} fps）とタイムライン（{fmt.rate.label} fps）のフレームレートが違うため、EDL では正しく表せません。CSV を使ってください。")
-        lines = [f"TITLE: {job['name'] or job['title']}", f"FCM: {'DROP FRAME' if fmt.drop else 'NON-DROP FRAME'}", ""]
-        for n, (cut, place) in enumerate(zip(cuts, builder.lay_out(cuts, clip, fmt, job["start_tc"]), strict=True), 1):
-            lines.append(f"{n:03d}  AX       AA/V  C        {clip.tc(cut.start)} {clip.tc(cut.end)} {place.tc_in} {place.tc_out}")
-            lines.append(f"* FROM CLIP NAME: {clip.name}")
-        return "\r\n".join(lines) + "\r\n"
+        clip, fmt = await self._with_file(job), self._format(job)
+        if reason := builder.refusal(clip, fmt):
+            raise JobError(reason)
+        _, pair = builder.audio_plan(clip, options.audio)
+        text = timeline_xml(options.name or job["title"], clip, cuts, fmt, options.start_tc, clip.heard[:2] if pair else clip.heard)
+        linked = (clip.raw.get("audio_mapping") or {}).get("linked_audio")
+        return text, "音声は、映像のファイルに入っているものだけです。リンクした別の音声ファイルは入っていません。" if linked else ""
+
+    async def _with_file(self, job: dict[str, Any]) -> Clip:
+        """The clip with the place of its file. Jobs from before the XML export have to look it up."""
+        if not job["clip_raw"].get("path"):
+            try:
+                now = await self.api.clip(job["project"]["id"], job["clip"]["id"])
+            except ScriptFailure as exc:
+                raise JobError(f"XML に書く素材のファイルの場所を、Resolve から読み取れませんでした。{exc}") from exc
+            job["clip_raw"] |= {key: now.raw.get(key) for key in ("path", "sample_rate")}
+            self.store.save(job)
+        clip = self._clip(job)
+        path = clip.raw["path"]
+        if not path or NUMBERED_STILLS.search(path):
+            raise JobError("この素材は1つの映像ファイルではない（複合クリップ、連番の画像など）ため、XML では書き出せません。CSV を使ってください。")
+        return clip
 
 
 def _read_pictures(answer: Any, count: int) -> dict[int, dict[str, Any]]:

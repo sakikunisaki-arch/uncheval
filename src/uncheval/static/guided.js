@@ -109,12 +109,12 @@ function jobPage(area, kind, id, signal) {
 
   const exports = () => [
     { label: "CSV で書き出す", note: kind === "digest" ? "表計算や集計に。役割と理由も入ります" : "表計算や集計に。理由と確信度も入ります", run: () => save("csv") },
-    { label: "EDL で書き出す", note: "Premiere など、ほかの編集ソフトに", run: () => save("edl") },
+    { label: "XML で書き出す", note: "Final Cut Pro 7 互換。Premiere など、ほかの編集ソフトに", run: () => save("xml") },
   ];
   async function save(type) {
     try {
       const answer = await post(`/api/jobs/${id}/export`, { kind: type });
-      if (answer.saved) toast(`${answer.saved} に書き出しました。`, { kind: "ok" });
+      if (answer.saved) toast(`${answer.saved} に書き出しました。${answer.note}`, { kind: "ok" });
       else if (answer.content) {
         const link = h("a", { href: URL.createObjectURL(new Blob([answer.content])), download: answer.name });
         link.click();

@@ -216,7 +216,7 @@ class Seconds(BaseModel):
 
 
 class Kind(BaseModel):
-    kind: Literal["csv", "edl"]
+    kind: Literal["csv", "xml"]
 
 
 def create_app(token: str) -> FastAPI:
@@ -423,11 +423,11 @@ def create_app(token: str) -> FastAPI:
     @app.post("/api/jobs/{job_id}/export")
     async def export(job_id: str, body: Kind) -> dict[str, Any]:
         s = studio()
-        name, content = s.jobs.export(job_id, body.kind)
+        name, content, note = await s.jobs.export(job_id, body.kind)
         if s.save_dialog is None:
-            return {"ok": True, "name": name, "content": content}
+            return {"ok": True, "name": name, "content": content, "note": note}
         path = await s.save_dialog(name, content.encode("utf-8"))
-        return {"ok": True, "saved": path, "cancelled": path is None}
+        return {"ok": True, "saved": path, "cancelled": path is None, "note": note}
 
     # chat
 

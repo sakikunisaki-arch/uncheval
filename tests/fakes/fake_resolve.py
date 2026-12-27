@@ -495,6 +495,7 @@ class Clip:
         self.dark: list[tuple[int, int]] = []
         self.used = 0  # on how many places of timelines
         self.marks = {}  # In and Out points, for the picture and for the sound
+        self.path = rf"X:\灯台 #2\{name}"
 
     def GetUniqueId(self): return self.uid
     def GetName(self): return self.name
@@ -508,6 +509,7 @@ class Clip:
             "Resolution": f"{self.size[0]}x{self.size[1]}" if self.size else "", "Drop frame": "1" if self.drop else "0",
             "Field Dominance": "Auto", "Enable Deinterlacing": "1" if self.fields else "0", "Audio Ch": str(sum(2 if a == "stereo" else 1 for a in self.audio)),
             "Type": "タイムライン" if self.timeline else "ビデオ + オーディオ", "Video Codec": self.codec, "Format": "MXF", "Usage": str(self.used),
+            "File Path": self.path, "Sample Rate": "48000" if self.audio else "",
         }
         return props if name is None else props.get(name, "")
 

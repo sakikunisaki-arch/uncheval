@@ -121,6 +121,21 @@ class Clip:
         return bool(self._sounds) or silent
 
     @property
+    def file_channels(self) -> int:
+        """How many audio channels its own file has."""
+        count = (self.raw.get("audio_mapping") or {}).get("embedded_audio_channels")
+        told = str(self.raw.get("audio_channels") or "").strip()
+        return int(count if count is not None else told if told.isdigit() else 0)
+
+    @property
+    def heard(self) -> list[int]:
+        """Channels of its own file that sound, track by track. Those of linked sound files are numbered behind them, and left out."""
+        if not self._sounds:
+            return list(range(1, self.file_channels + 1))
+        numbers = [int(n or 0) for track in self._sounds if not track.get("mute") for n in track.get("channel_idx") or []]
+        return [n for n in numbers if 0 < n <= self.file_channels]
+
+    @property
     def marked(self) -> bool:
         """Whether it has an In or Out point."""
         return any((self.raw.get("marks") or {}).values())

@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 TITLE = "UnCheval"
 BACKGROUND = "#1F1F1F"
 WEBVIEW2_PAGE = "https://developer.microsoft.com/microsoft-edge/webview2/"
-_FILES = {".csv": "CSV (*.csv)", ".edl": "EDL (*.edl)"}
+_FILES = {".csv": "CSV (*.csv)", ".xml": "Final Cut Pro XML (*.xml)"}
 
 
 def start_logging() -> Path:

@@ -81,7 +81,7 @@ class AppCase(HomeCase):
         done = self.client.post(f"/api/jobs/{job}/build", json={"ticket": shown["ticket"]}).json()
         self.assertTrue(done["build"]["ok"])
         self.assertEqual(len(self.client.get("/api/timelines").json()["timelines"]), 2)
-        self.assertIn("TITLE", self.client.post(f"/api/jobs/{job}/export", json={"kind": "edl"}).json()["content"])
+        self.assertIn("<xmeml", self.client.post(f"/api/jobs/{job}/export", json={"kind": "xml"}).json()["content"])
         return job
 
 
@@ -222,7 +222,7 @@ class ServersTest(AppCase):
         fewer = self.client.put(f"/api/jobs/{job}/plan", json={"cuts": [{"id": c["id"]} for c in cuts[1:]]}).json()
         self.assertEqual(len(fewer["plan"]["cuts"]), 2)
         self.assertEqual(len(self.client.post(f"/api/jobs/{job}/undo", json={}).json()["plan"]["cuts"]), 3)
-        self.assertIn("TITLE", self.client.post(f"/api/jobs/{job}/export", json={"kind": "edl"}).json()["content"])
+        self.assertIn("<xmeml", self.client.post(f"/api/jobs/{job}/export", json={"kind": "xml"}).json()["content"])
         self.assertEqual(self.client.patch("/api/config", json={"changes": {"max_steps": 60}}).status_code, 200)
 
         self.talk("こんにちは。")

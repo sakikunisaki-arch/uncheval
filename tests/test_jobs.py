@@ -13,7 +13,6 @@ from uncheval import resolve_scripts as scripts
 from uncheval.jobs import JobError, Jobs, JobStore
 from uncheval.mcp_bridge import ToolResult
 from uncheval.resolve_api import ScriptFailure
-from uncheval.timecode import Rate, tc_to_frames
 
 from .fakes.fake_resolve import Clip, Sound
 from .fakes.llm_server import answer_by_rule
@@ -370,7 +369,7 @@ class SortingTest(StudioCase):
         self.assertEqual((block["empty"], view["summary"]["remaining_frames"]), (True, clip.frames))
         self.assertEqual((block["source_in"], block["source_out"]), (clip.tc(line["cell_start"]), clip.tc(line["cell_end"])), "the place it is about")
         self.assertIn("外す候補のうち 1 か所は、前後ののりしろ", told[0])
-        self.assertIn("のりしろで埋まり、外れない", self.jobs.export(job, "csv")[1])
+        self.assertIn("のりしろで埋まり、外れない", (await self.jobs.export(job, "csv"))[1])
 
         view, block, told = await dropped(seconds / 4)
         self.assertEqual((block["empty"], [t for t in told if "のりしろ" in t]), (False, []))
@@ -592,30 +591,16 @@ class ExportTest(StudioCase):
         self.assertEqual(len(view["blocks"]), 1)
         spoken = [line["text"] for line in view["lines"] if line["text"]]
         self.assertGreater(len("".join(spoken)), 600)
-        text = self.jobs.export(view["id"], "csv")[1]
+        text = (await self.jobs.export(view["id"], "csv"))[1]
         self.assertEqual([part for part in spoken if part not in text], [])
 
-    async def test_csv_and_edl(self):
+    async def test_csv(self):
         self.studio()
         view = await self.finished_job("digest")
-        name, text = self.jobs.export(view["id"], "csv")
+        name, text, _ = await self.jobs.export(view["id"], "csv")
         self.assertTrue(name.endswith(".csv") and text.startswith("\ufeff"))
         rows = list(csv.reader(io.StringIO(text[1:])))
         self.assertEqual(len(rows), 1 + len(view["plan"]["cuts"]))
-        _, edl = self.jobs.export(view["id"], "edl")
-        rate, total = Rate.parse(29.97), 0
-        for line in (x for x in edl.splitlines() if x[:3].isdigit()):
-            a, b, c, d = (tc_to_frames(t, rate) for t in line.split()[-4:])
-            self.assertEqual(b - a, d - c)
-            total += d - c
-        self.assertEqual(total, 900)
-
-    async def test_an_edl_across_frame_rates_is_refused(self):
-        self.studio()
-        view = await self.finished_job("digest")
-        self.jobs.configure(view["id"], {"format": {"fps": "25", "width": 1920, "height": 1080}})
-        with self.assertRaisesRegex(JobError, "EDL"):
-            self.jobs.export(view["id"], "edl")
 
 
 if __name__ == "__main__":
