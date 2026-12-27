@@ -245,13 +245,13 @@ def _chat(messages: list[dict[str, Any]], system: str) -> dict[str, Any]:  # noq
         if "lines" in results[-1]["result"]:
             lines: dict[str, int] = {}
             for page in results:
-                for row in _rows(page.get("result", {}).get("lines", ""), 4):
+                for row in _rows(page.get("result", {}).get("lines", ""), 5):
                     for part, *_ in HIGHLIGHTS:
-                        if part in row[3]:
+                        if part in row[4]:
                             lines.setdefault(part, int(row[0]))
             wanted = [lines[p] for p in ("百年のあいだ光り続ける灯台", "帰ってくる人のため", "消えませんでした", "帰り道を照らしています") if p in lines]
             if "全部の発話" in asked:  # a card with many rows
-                wanted = [int(row[0]) for page in results for row in _rows(page.get("result", {}).get("lines", ""), 4) if "発話なし" not in row[3]]
+                wanted = [int(row[0]) for page in results for row in _rows(page.get("result", {}).get("lines", ""), 5) if "発話なし" not in row[4]]
                 return {"text": f"発話のある {len(wanted)} 行を順に並べます。", "calls": [("studio_build_timeline", {"clip_id": clip, "name": "灯台_全発話", "cuts": [{"from_line": n} for n in wanted]})]}
             return {"thinking": "導入、本人の言葉、結末、結びの順に並べます。", "text": f"導入 → 本人の言葉 → 結末 → 結び、の順に {len(wanted)} カットで作ります。", "calls": [("studio_build_timeline", {"clip_id": clip, "name": "灯台_抜粋", "cuts": [{"from_line": n} for n in wanted]})]}
         return {"text": f"「{results[-1]['result']['timeline']}」を作成しました。数値の照合も問題ありません。\n\n既存のタイムラインは変えていません。ライブ保存が有効だと自動保存されます。"}

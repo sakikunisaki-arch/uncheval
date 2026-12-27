@@ -1,7 +1,8 @@
 import unittest
 
 from uncheval.resolve_api import Clip
-from uncheval.transcript import build_lines, line_for_model, lines_without_transcript, longest_silences
+from uncheval.timecode import read_tc
+from uncheval.transcript import Line, build_lines, line_for_chat, line_for_model, lines_without_transcript, longest_silences
 
 
 def clip(fps="25", frames=5000, start="10:00:00:00", fields=False, drop=False):
@@ -92,6 +93,42 @@ class LinesTest(unittest.TestCase):
         lines[7].end += 500
         self.assertIn(lines[7], longest_silences(lines, 3, c))
         self.assertEqual(longest_silences(lines[:3], 24, c), lines[:3])
+
+
+class ChatTimesTest(unittest.TestCase):
+    """The chat cuts by the times that it reads, so they have to lead back to the very same frames."""
+
+    def test_the_times_are_those_of_the_source_to_the_frame(self):
+        c = clip("24", start="01:00:00:00")
+        line = next(x for x in build_lines(c, [segment(21.9, 24.2, "灯台です。")]) if x.kind == "speech")
+        self.assertEqual((line.start, line.end), (525, 585))
+        self.assertEqual(line_for_chat(line, c), "4|01:00:21:21|01:00:24:09|2.5秒|灯台です。")
+        self.assertEqual(line_for_model(line, c), "4|0:21|2.5秒|灯台です。", "jobs answer in line numbers and stay as short as they were")
+
+    def test_they_lead_back_to_the_same_frames(self):
+        for fps, start, drop in (
+            ("24", "00:00:00:00", False), ("24", "10:00:00:00", False), ("23.976", "10:14:03:12", False), ("25", "09:00:00:00", False),
+            ("29.97", "00:59:45;00", True), ("29.97", "00:59:45:00", False), ("59.94", "01:59:58;04", True), ("119.88", "10:00:00;00", True), ("17.5", "00:00:00:00", False),
+        ):  # fmt: skip
+            c = clip(fps, 200_000, start, drop=drop)
+            second = c.rate.nominal
+            spans = [(0, 1), (second - 1, second + 1), (22 * second - 1, 22 * second + 1), (60 * second - 1, 60 * second + 3), (100_000, 100_037), (c.frames - 1, c.frames)]
+            for a, b in spans:
+                with self.subTest(fps=fps, start=start, drop=drop, span=(a, b)):
+                    _, first, last, *_ = line_for_chat(Line(1, a, b, "x"), c).split("|")
+                    self.assertEqual(tuple(read_tc(tc, c.rate, c.drop) - c.start_frame for tc in (first, last)), (a, b))
+
+    def test_speech_over_the_edge_of_a_second(self):
+        c = clip("24", start="00:00:00:00")
+        self.assertTrue(line_for_chat(Line(7, 527, 529, "はい"), c).startswith("7|00:00:21:23|00:00:22:01|"))
+
+    def test_times_that_are_not_known_are_called_so(self):
+        line = Line(3, 525, 585, "灯台です。")
+        for start in ("", None, "abc"):
+            c = clip("24", start=start)
+            self.assertEqual((c.tc_known, line_for_chat(line, c)), (False, "3|不明|不明|2.5秒|灯台です。"), start)
+        lost = Clip.of({"id": "c", "name": "n", "start_tc": "10:00:00:00"})
+        self.assertEqual((lost.start_known, lost.tc_known), (True, False), "nothing is known without a frame rate")
 
 
 if __name__ == "__main__":

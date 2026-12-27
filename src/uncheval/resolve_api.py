@@ -59,6 +59,7 @@ class Clip:
     counts_fields: bool
     seconds: Fraction = Fraction(0)  # of a sound file, to the count of the open timeline, which is finer than its own frames
     rate_known: bool = True  # else Resolve tells none, and everything here that rests on it is made up
+    start_known: bool = True  # else Resolve tells no start timecode that can be read, and it is counted from zero
 
     @property
     def id(self) -> str:
@@ -67,6 +68,11 @@ class Clip:
     @property
     def name(self) -> str:
         return self.raw["name"]
+
+    @property
+    def tc_known(self) -> bool:
+        """Whether `tc` gives the timecodes that Resolve shows for this clip."""
+        return self.rate_known and self.start_known
 
     def runs_in(self, timeline: Rate) -> bool:
         """Whether a timeline with this rate can be made from this clip.
@@ -185,9 +191,9 @@ class Clip:
         drop = rate.supports_drop and (_truthy(raw.get("drop")) or ";" in start_tc)
         counts_fields = bool(raw.get("counts_fields"))
         try:
-            start = tc_to_frames(start_tc, rate, drop)
+            start, start_known = tc_to_frames(start_tc, rate, drop), bool(raw.get("start_tc"))
         except ValueError:
-            start = 0
+            start, start_known = 0, False
         frames, seconds = 0, Fraction(0)
         try:
             frames = int(float(raw.get("frames") or 0))
@@ -206,7 +212,7 @@ class Clip:
             width, height = (1920, 1080) if size == (1440, 1080) else size
             lower = "lower" in str(raw.get("field") or "").lower() or "bottom" in str(raw.get("field") or "").lower()
             fmt = Format(rate.nearest_standard(), width + width % 2, height + height % 2, interlaced, drop, "lower" if lower else "upper")
-        return cls(raw, rate, frames, drop, start, fmt, counts_fields, seconds)
+        return cls(raw, rate, frames, drop, start, fmt, counts_fields, seconds, start_known=start_known)
 
 
 def format_of_timeline(raw: dict[str, Any]) -> Format | None:

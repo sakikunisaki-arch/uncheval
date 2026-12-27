@@ -2,6 +2,7 @@ import asyncio
 import json
 import re
 import unittest
+from unittest import mock
 
 from uncheval import resolve_scripts as scripts
 from uncheval.agent import ChatError
@@ -9,7 +10,7 @@ from uncheval.config import AppConfig
 from uncheval.llm import message_tokens
 from uncheval.mcp_bridge import ToolResult
 
-from .helpers import StudioCase, broadcast_timeline
+from .helpers import INTERVIEW, PROGRAMME, StudioCase, broadcast_timeline
 
 LOOK = {"text": "", "calls": [("timeline_get_overview", {})]}
 
@@ -417,6 +418,58 @@ class StudioToolsTest(AgentCase):
         self.assertTrue(result.ok and result.data["verified"], result)
         first = self.resolve.open.current.video[0][0]
         self.assertEqual((first.source - clip.start_frame, first.source_end - first.source), (450, 75))
+
+    async def spoken(self, clip, room=100_000):
+        """What the chat reads of a clip: the rows with speech, and the lines behind them."""
+        read = await self.agent.studio.call("studio_read_transcript", {"clip_id": clip.id}, room)
+        rows = [row.split("|", 4) for row in read.data["lines"].splitlines()]
+        _, _, lines = await self.agent.studio._material(clip.id)
+        return [(row, lines[int(row[0]) - 1]) for row in rows if lines[int(row[0]) - 1].kind == "speech"]
+
+    async def built(self, clip, name, *cuts):
+        """The frames of the source that lie on a new timeline."""
+        result = await self.agent.studio.call("studio_build_timeline", {"clip_id": clip.id, "name": name, "cuts": list(cuts)})
+        self.assertTrue(result.ok and result.data["verified"], result)
+        return [(item.source - clip.start_frame, item.source_end - clip.start_frame) for item in self.resolve.open.current.video[0]]
+
+    async def test_cuts_by_the_times_of_the_transcript_are_exact(self):
+        """They used to be cut to whole seconds, and In and Out came up to a second too early."""
+        for name in ("シネマ_24p.mov", INTERVIEW, PROGRAMME, "HDV_2997p.mov", "街歩き_25i.mxf"):
+            with self.subTest(clip=name):
+                self.studio()
+                clip = await self.clip(name)
+                chosen = (await self.spoken(clip))[:6]
+                self.assertTrue(any((clip.start_frame + line.start) % clip.rate.nominal for _, line in chosen), "not all on a whole second")
+                found = await self.built(clip, "時刻", *({"start_tc": row[1], "end_tc": row[2]} for row, _ in chosen))
+                self.assertEqual(found, [(line.start, line.end) for _, line in chosen], "no frame off, and no pause added")
+
+    async def test_cuts_by_line_keep_a_pause_inside_of_the_clip(self):
+        self.studio()
+        clip = await self.clip("シネマ_24p.mov")
+        row, line = (await self.spoken(clip))[1]
+        [(start, end)] = await self.built(clip, "行", {"from_line": int(row[0])})
+        self.assertEqual(line.start - start, 5, "0.2 seconds")
+        self.assertGreaterEqual(end, line.end)
+        for at, before in ((0.0, 0), (0.1, 2)):
+            with mock.patch("tests.fakes.hearing.say", lambda script, seconds, at=at: [[at, at + 2, script[0][1], []]]):
+                self.source(clip.name).script = [("A", f"{at} 秒から始まる話です。", 1.0)]  # another text is listened to anew
+                self.agent.studio._lines.clear()
+                [(start, _)] = await self.built(clip, f"先頭 {at}", {"from_line": (await self.spoken(clip))[0][1].n})
+                self.assertEqual((start, (await self.spoken(clip))[0][1].start), (0, before))
+
+    async def test_without_a_start_timecode_lines_are_the_way(self):
+        self.studio()
+        source = self.source("シネマ_24p.mov")
+        source.start_tc, source.first = "", 0
+        clip = await self.clip("シネマ_24p.mov")
+        for room in (700, 100_000):
+            read = await self.agent.studio.call("studio_read_transcript", {"clip_id": clip.id}, room)
+            self.assertTrue(all(row.split("|")[1:3] == ["不明", "不明"] for row in read.data["lines"].splitlines()))
+            self.assertIn("行番号で指定", read.data["note"])
+            self.assertEqual("from_line=" in read.data["note"], room == 700)
+        row, line = (await self.spoken(clip))[1]
+        [(start, _)] = await self.built(clip, "行", {"from_line": int(row[0])})
+        self.assertEqual(line.start - start, 5)
 
     async def test_a_transcript_made_during_the_conversation(self):
         self.studio()

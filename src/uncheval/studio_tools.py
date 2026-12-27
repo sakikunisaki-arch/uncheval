@@ -15,7 +15,7 @@ from .llm import estimate_tokens
 from .mcp_bridge import ScriptFailure, ToolInfo, ToolResult
 from .resolve_api import Clip, ResolveApi
 from .timecode import Format, frames_to_tc, length_label, read_tc
-from .transcript import Line, build_lines, line_for_model, lines_without_transcript
+from .transcript import Line, build_lines, line_for_chat, lines_without_transcript
 
 
 def _tool(name: str, description: str, properties: dict[str, Any], required: list[str]) -> ToolInfo:
@@ -35,7 +35,7 @@ TOOLS: dict[str, ToolInfo] = {
         ),
         _tool(
             "studio_read_transcript",
-            "素材の文字起こしを「行番号|時刻|長さ|発話」で返す。初めての素材は、音声を書き起こすので数分かかる。行番号は studio_look と studio_build_timeline で使う。",
+            "素材の文字起こしを「行番号|start_tc|end_tc|長さ|発話」で返す。初めての素材は、書き起こしに数分かかる。行番号は studio_look と studio_build_timeline で使う。",
             {
                 "clip_id": _CLIP,
                 "from_line": {"type": "integer", "minimum": 1, "description": "読み始める行。省略すると1。続きがあるときは note で知らせる"},
@@ -58,7 +58,7 @@ TOOLS: dict[str, ToolInfo] = {
                 "name": {"type": "string", "description": "新しいタイムラインの名前"},
                 "cuts": {
                     "type": "array",
-                    "description": "並べる順。1つにつき、行番号（from_line, to_line）か素材のタイムコード（start_tc, end_tc）のどちらかで指定する",
+                    "description": "並べる順。発話は行番号を優先（前後に短い間が付く）。厳密な位置は、ツールが返した素材のタイムコードをそのまま使う（間は付かない）",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -176,16 +176,16 @@ class StudioTools:
         search = str(args.get("search") or "").strip()
         first, count = int(args.get("from_line") or 1), int(args.get("count") or len(lines))
         rows = [line for line in lines[first - 1 :] if search in line.text]
-        texts = [line_for_model(line, clip) for line in rows[:count]]
-        texts = texts[: _fitting(texts, room)]
-        note = ""
+        note = "" if clip.tc_known else tr("この素材の開始タイムコードを読み取れないため、時刻は不明です。タイムコードを推測せず、studio_build_timeline に行番号で指定してください。")
+        texts = [line_for_chat(line, clip) for line in rows[:count]]
+        texts = texts[: _fitting(texts, room - estimate_tokens(note))]
         if len(texts) < len(rows):
-            note = tr("続きは from_line={0} で読めます。", rows[len(texts)].n)
+            note += tr("続きは from_line={0} で読めます。", rows[len(texts)].n)
             if not search and count >= len(rows) > 3 * len(texts):  # more than a conversation can hold
                 note += tr(" 長い素材のため、読み進めると前の部分を忘れます。全体から選ぶ作業なら、「ダイジェスト」か「素材整理」のタブを使うよう、ユーザーに勧めてください。")
         elif not rows:
-            note = tr("{0}{1}行はありません（全 {2} 行）。", tr("{0} 行目から後ろに、", first) if first > 1 else '', tr("「{0}」を含む", search) if search else '', len(lines))
-        return ToolResult(True, {"clip": clip.name, "lines": "\n".join(texts), "total_lines": len(lines), "note": note})
+            note += tr("{0}{1}行はありません（全 {2} 行）。", tr("{0} 行目から後ろに、", first) if first > 1 else '', tr("「{0}」を含む", search) if search else '', len(lines))
+        return ToolResult(True, {"clip": clip.name, "lines": "\n".join(texts), "total_lines": len(lines), "note": note.strip()})
 
     async def _look(self, args: dict[str, Any], _: int) -> ToolResult:
         project_id, clip, lines = await self._material(args["clip_id"])

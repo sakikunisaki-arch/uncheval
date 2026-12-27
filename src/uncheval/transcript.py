@@ -321,7 +321,21 @@ def clock(frames: int, clip: Clip) -> str:
 
 
 def line_for_model(line: Line, clip: Clip) -> str:
-    """`12|3:05|2.4秒|text` with short notes, about 30 tokens."""
+    """`12|3:05|2.4秒|text` with short notes, about 30 tokens. For answers in line numbers: the time is cut to seconds."""
+    return _row(line, clip, clock(line.start, clip))
+
+
+def line_for_chat(line: Line, clip: Clip) -> str:
+    """`12|01:03:05:21|01:03:08:07|2.4秒|text`. The chat can cut by timecode, so it gets those of the source, to the frame.
+
+    The end is the frame behind the last one, as in every tool that takes a range. Times that are
+    not known are called so: rounded or made-up ones would be used for cuts.
+    """
+    start, end = (clip.tc(line.start), clip.tc(line.end)) if clip.tc_known else (tr("不明"), tr("不明"))
+    return _row(line, clip, f"{start}|{end}")
+
+
+def _row(line: Line, clip: Clip, when: str) -> str:
     seconds = (line.end - line.start) / float(clip.rate.exact)
     notes = []
     if line.unreliable:
@@ -330,4 +344,4 @@ def line_for_model(line: Line, clip: Clip) -> str:
         notes.append(tr("{0}と似る", line.similar_to))
     note = tr("［{0}］", tr("・").join(notes)) if notes else ""
     text = tr("（発話なし）") if line.kind == "silence" else short(line.text, 160)
-    return tr("{0}|{1}|{2:.1f}秒|{3}{4}", line.n, clock(line.start, clip), seconds, text, note)
+    return tr("{0}|{1}|{2:.1f}秒|{3}{4}", line.n, when, seconds, text, note)

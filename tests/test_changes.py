@@ -437,6 +437,19 @@ class ForecastTest(ForecastCase):
         ):
             self.assertIn(reason, (await self.foresee("edit_add_clips", **{"clips": [PROGRAMME], **wrong})).refusal, wrong)
 
+    async def test_the_times_of_the_transcript_place_the_same_frames(self):
+        """Also for a clip that begins at 00:59:45;00: the start counts once, and no pause is added."""
+        self.studio()
+        timeline = broadcast_timeline(self.resolve)
+        clip = await self.clip(PROGRAMME)
+        read = await self.agent.studio.call("studio_read_transcript", {"clip_id": clip.id}, 100_000)
+        _, _, lines = await self.agent.studio._material(clip.id)
+        end = (await self.board()).at(timeline.GetEndFrame())
+        for row, line in list(zip(read.data["lines"].splitlines(), lines, strict=True))[:8]:
+            _, first, last, *_ = row.split("|")
+            told = await self.foresee("edit_add_clips", clips=[PROGRAMME], position_tc=end, source_start_tc=first, source_end_tc=last)
+            self.assertEqual((told.refusal, told.send["source_start_frame"], told.send["source_end_frame"]), ("", line.start, line.end), row)
+
     async def test_material_that_does_not_fit_the_rate_is_refused(self):
         """Resolve placed other pictures than asked for, and froze with one of these timelines."""
         self.studio(fps="24")
