@@ -94,17 +94,109 @@ class DigestTest(StudioCase):
 
     async def test_a_model_that_cannot_compose_still_gives_a_plan(self):
         self.studio(vision=False)
-        self.fake.replies = [answer_by_rule, "だめ", "だめ"]
+        self.fake.replies = [answer_by_rule, answer_by_rule, "だめ", "だめ"]
         view = await self.finished_job("digest")
         self.assertEqual(view["error"], None)
         self.assertGreater(len(view["plan"]["cuts"]), 2)
-        self.assertTrue(any("構成を決められなかった" in w for w in view["warnings"]))
-        self.studio([answer_by_rule, {"status": 500, "body": {"error": "crashed"}}], vision=False)
+        self.assertTrue(any("並びを決められなかった" in w for w in view["warnings"]))
+        self.studio([answer_by_rule, answer_by_rule, {"status": 500, "body": {"error": "crashed"}}], vision=False)
         view = await self.finished_job("digest")
         self.assertGreater(len(view["plan"]["cuts"]), 2, "the minutes spent on reading are not lost")
 
+    async def test_the_whole_is_summed_up_before_any_cut_is_chosen(self):
+        self.studio(vision=False)
+        view = await self.finished_job("digest", brief="結末は明かさない")
+        self.assertEqual((view["error"], view["warnings"][1:]), (None, []))
+        kinds = [next(iter(r["response_format"]["json_schema"]["schema"]["properties"])) for r in self.fake.requests]
+        self.assertEqual((kinds[0], kinds[-1], set(kinds[1:-1])), ("summary", "order", {"picks"}))
+        asked = [r["messages"][1]["content"] for r in self.fake.requests]
+        speech = [x["text"] for x in view["lines"] if x["kind"] == "speech"]
+        self.assertTrue(all(text in asked[0] for text in speech), "all that is said, in one go")
+        self.assertIn("結末は明かさない", asked[0])
+        outline = view["outline"]
+        for later in asked[1:]:
+            for words in (outline["summary"], outline["theme"], *(p["tells"] for p in outline["parts"])):
+                self.assertIn(words, later)
+        self.assertIn("（構成1の話）", asked[-1], "which candidate tells which part")
+        self.assertIn(outline["parts"][0]["tells"], view["plan"]["cuts"][0]["reason"])
+
+    async def test_a_scene_of_the_summary_is_found_and_shown(self):
+        """The summary spoke of a shot, the words and the picture were there, and no cut had it."""
+        scene, words = "驚きのある数字", "百倍を超えました"
+
+        def careless(payload):
+            """A model that names the scene, forgets it in the outline and in the first search, and leaves it out of the order."""
+            shape, last = str(payload.get("response_format")), payload["messages"][-1]["content"]
+            reply = answer_by_rule(payload)
+            answer = json.loads(reply["text"])
+            if "'scenes'" in shape:
+                answer = {**answer, "scenes": [scene], "parts": answer["parts"][:2] + answer["parts"][-1:]}
+            elif "'pictures'" in shape:
+                hints = [p["text"] for p in last if p["type"] == "text"][1:]
+                for picture, hint in zip(answer["pictures"], hints, strict=True):
+                    picture["parts"] = [3, 99] if words in hint and picture["picture"] else []
+            elif "'picks'" in shape and "番を伝えられる場所だけ" not in last:
+                answer["picks"] = [p for p in answer["picks"] if p["reason"] != scene]
+            elif "'order'" in shape:
+                self.assertIn("構成3の", last)
+                numbers = [int(row.split("|")[0]) for row in last.splitlines() if "構成3の" in row]
+                answer["order"] = [o for o in answer["order"] if o["c"] not in numbers]
+            return {"text": json.dumps(answer, ensure_ascii=False)}
+
+        for vision in (True, False):
+            with self.subTest(vision=vision):
+                self.studio([careless] * 99, vision=vision)
+                view = await self.finished_job("digest")
+                self.assertEqual((view["error"], view["plan"]["difference"]), (None, 0))
+                self.assertEqual([p["tells"] for p in view["outline"]["parts"]][2], scene)
+                labels = [r["messages"][1]["content"] for r in self.fake.requests]
+                self.assertTrue(any("構成案の 3 番を伝えられる場所だけ" in x for x in labels if isinstance(x, str)))
+                held = [cut for cut in view["plan"]["cuts"] if 3 in cut["parts"]]
+                spoken = next(x for x in view["lines"] if words in x["text"])
+                self.assertTrue(held and all(abs(cut["start"] - spoken["start"]) < 25 * 30 for cut in held), held)
+                self.assertFalse([w for w in view["warnings"] if "構成のうち" in w])
+                self.assertTrue({p for cut in view["plan"]["cuts"] for p in cut["parts"]} <= {1, 2, 3, 4})
+
+    async def test_a_part_without_any_place_is_named(self):
+        def dreaming(payload):
+            reply = answer_by_rule(payload)
+            if "'scenes'" in str(payload.get("response_format")):
+                answer = json.loads(reply["text"])
+                reply["text"] = json.dumps({**answer, "scenes": ["空を飛ぶ灯台"]}, ensure_ascii=False)
+            return reply
+
+        self.studio([dreaming] * 99, vision=False)
+        view = await self.finished_job("digest")
+        self.assertTrue(any("「空を飛ぶ灯台」は、合う場面が見つからない" in w for w in view["warnings"]), view["warnings"])
+
+    @mock.patch("uncheval.jobs.WHOLE_TOKENS", 500)
+    async def test_a_long_programme_is_summed_up_by_ranges(self):
+        self.studio(vision=False)
+        view = await self.finished_job("digest")
+        asked = [r["messages"][1]["content"] for r in self.fake.requests]
+        kinds = [next(iter(r["response_format"]["json_schema"]["schema"]["properties"])) for r in self.fake.requests]
+        notes = kinds.count("note")
+        self.assertGreater(notes, 1)
+        self.assertEqual(kinds[notes], "summary")
+        speech = [x["text"] for x in view["lines"] if x["kind"] == "speech"]
+        self.assertTrue(all(any(text in part for part in asked[:notes]) for text in speech), "nothing is left out")
+        self.assertIn(f"範囲 {notes}: 灯台の話の一部", asked[notes])
+        self.studio(["だめ", "だめ"], vision=False)
+        view = await self.finished_job("digest")
+        self.assertTrue(view["outline"])
+        self.assertTrue(any("要約に入っていません" in w for w in view["warnings"]), view["warnings"])
+
+    async def test_without_a_summary_the_strongest_words_are_chosen(self):
+        self.studio(["だめ", '{"summary": "話", "parts": []}'], vision=False)
+        view = await self.finished_job("digest")
+        self.assertEqual((view["error"], view["outline"]), (None, None))
+        self.assertGreater(len(view["plan"]["cuts"]), 2)
+        self.assertTrue(any("要約なしで" in w for w in view["warnings"]), view["warnings"])
+        self.assertNotIn("構成案:", self.fake.requests[-1]["messages"][1]["content"])
+
     async def test_one_unreadable_answer_does_not_end_the_work(self):
-        self.studio(["だめ", "だめ"], context=2500, vision=False)
+        unread = lambda payload: "だめ" if "picks" in str(payload.get("response_format")) else answer_by_rule(payload)  # noqa: E731
+        self.studio([unread] * 3, context=2500, vision=False)
         view = await self.finished_job("digest")
         self.assertEqual(view["error"], None)
         self.assertGreater(len(view["plan"]["cuts"]), 2)
@@ -167,12 +259,39 @@ class DigestTest(StudioCase):
         rows = [{"id": c["id"]} for c in view["plan"]["cuts"]]
         mine = self.jobs.edit_plan(job, rows[2:])["plan"]["cuts"]
         await self.jobs.build(job, (await self.jobs.preview(job))["ticket"])
+        self.jobs.get(job)["outline"] = first = {**view["outline"], "summary": "前の要約"}
         self.jobs.start(job)
         await self.jobs._tasks[job]
         again = self.jobs.view(job)
         self.assertNotEqual(again["plan"]["cuts"], mine)
+        self.assertEqual(again["outline"], view["outline"])
         self.assertEqual((again["build"]["ok"], again["build"]["outdated"]), (True, True), "the timeline still exists in Resolve")
-        self.assertEqual(self.jobs.undo(job)["plan"]["cuts"], mine)
+        before = self.jobs.undo(job)
+        self.assertEqual((before["plan"]["cuts"], before["outline"]), (mine, first), "the summary goes with its cuts")
+        self.assertEqual(self.jobs.undo(job, back=False)["outline"], view["outline"])
+
+    async def test_fades_are_set_in_frames_of_the_timeline(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        job, params = view["id"], view["params"]
+        self.assertEqual((params["crossfade_frames"], params["fade_out_frames"]), (8, 20))
+        self.jobs.configure(job, {"params": {"crossfade_frames": "5", "fade_out_frames": "12"}})
+        shown = {c["label"]: c["value"] for c in (await self.jobs.preview(job))["changes"]}
+        self.assertEqual((shown["音のつなぎ"], shown["末尾"]), ("編集点ごとに 6 フレームのクロスフェード", "音声を 12 フレームでフェードアウト"))
+        for wrong in ({"crossfade_frames": -1}, {"fade_out_frames": 601}, {"fade_out_frames": ""}):
+            with self.assertRaises(JobError, msg=str(wrong)):
+                self.jobs.configure(job, {"params": wrong})
+
+    async def test_an_older_digest_with_fades_in_seconds(self):
+        self.studio()
+        view = await self.finished_job("digest")
+        saved = self.jobs.get(view["id"])
+        for key in ("crossfade_frames", "fade_out_frames"):
+            del saved["params"][key]
+        saved["params"].update(crossfade_seconds=0.5, fade_out_seconds=1.0)
+        self.jobs.store.save(saved)
+        params = Jobs(self.api, self.llm, self.hub, self.hearing).view(view["id"])["params"]
+        self.assertEqual((params["crossfade_frames"], params["fade_out_frames"], "crossfade_seconds" in params), (16, 30, False))
 
     async def test_a_transcript_made_later_is_read(self):
         self.studio()

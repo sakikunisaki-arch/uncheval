@@ -26,7 +26,7 @@ export function createMap({ heads, onpick, onseek, describe }) {
   const svg = s("svg", { class: "map-svg", height: HEIGHT });
   const tip = h("div", { class: "map-tip", hidden: true });
   const stage = h("div", { class: "map-stage" }, svg, tip);
-  const el = h("section", { class: "map panel", "aria-label": "素材と、できあがりの対応" }, h("div", { class: "map-heads" }, heads), stage);
+  const el = h("section", { class: "map panel", "aria-label": "素材との対応" }, h("div", { class: "map-heads" }, heads), stage);
   let model = null;
   let width = 0;
 

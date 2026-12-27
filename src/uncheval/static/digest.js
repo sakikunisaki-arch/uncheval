@@ -15,6 +15,9 @@ export function digestBody(job) {
   let dragged = null;
 
   const cutsHead = h("header", { class: "panel-head" });
+  const story = { theme: h("strong", {}), summary: h("p", {}), parts: h("ol", {}) };
+  const about = h("section", { class: "panel outline", hidden: true, "aria-label": "全体要約" },
+    h("h2", {}, "全体要約"), h("div", {}, story.theme, story.summary, h("details", {}, h("summary", {}, "この要約から考えた構成"), story.parts)));
   const cuts = h("div", { class: "cuts", role: "list", "aria-label": "カット", onkeydown: cutKeys });
   const search = h("input", { type: "search", placeholder: "言葉で探す", "aria-label": "文字起こしを探す", oninput: () => ((query = search.value.trim()), drawLines()) });
   const onlyBox = check("候補だけ", false, (on) => ((only = on), drawLines()));
@@ -22,9 +25,9 @@ export function digestBody(job) {
   const lines = h("div", { class: "lines", role: "listbox", "aria-multiselectable": "true", onkeydown: lineKeys });
   const linesTitle = h("h2", {});
   const searchBox = h("label", { class: "search" }, icon("search"), search);
-  const el = h("div", { class: "split" },
+  const el = h("div", { class: "digest" }, about, h("div", { class: "split" },
     h("section", { class: "panel column" }, cutsHead, cuts),
-    h("section", { class: "panel column" }, h("header", { class: "panel-head" }, linesTitle, searchBox, onlyBox, h("span", { class: "grow" }), add), lines));
+    h("section", { class: "panel column" }, h("header", { class: "panel-head" }, linesTitle, searchBox, onlyBox, h("span", { class: "grow" }), add), lines)));
 
   const plan = () => view.plan.cuts;
   const usedBy = () => {
@@ -155,6 +158,18 @@ export function digestBody(job) {
     redraw(cuts, list.length ? list.map(cutRow) : h("div", { class: "empty" }, h("p", {}, "まだカットがありません。"), h("p", {}, `右の${view.heard ? "文字起こしから行" : "一覧から画"}を選び、「カットに加える」を押してください。`)));
   }
 
+  /** What the model took the whole programme to be about, before it chose any cut. */
+  function drawAbout() {
+    about.hidden = !view.outline;
+    if (!view.outline) return;
+    const { theme, summary, parts } = view.outline;
+    const holding = parts.map((_, i) => plan().flatMap((cut, k) => (cut.parts?.includes(i + 1) ? [k + 1] : [])));
+    const known = holding.some((list) => list.length); // older plans do not say
+    story.theme.textContent = theme;
+    story.summary.textContent = summary;
+    show(story.parts, parts.map((part, i) => h("li", {}, h("b", {}, part.role), part.tells, known && h("span", { class: "outline-cuts" }, holding[i].length ? `カット ${holding[i].join("・")}` : "カットなし"))));
+  }
+
   // -- the transcript, or stills in even steps when there is none ------------------------------------
 
   /** Without a transcript nobody knows whether something is said, so nothing is claimed about it. */
@@ -215,6 +230,7 @@ export function digestBody(job) {
     draw(next) {
       view = next;
       if (!plan().some((cut) => cut.id === selected)) selected = null;
+      drawAbout();
       drawCuts();
       drawLines();
     },
@@ -239,14 +255,14 @@ export function digestBody(job) {
       view = next;
       const { cuts: list, total_frames: total, target_frames: room, difference } = next.plan;
       show(heads.source, h("strong", {}, "素材"), h("span", { class: "num" }, length(next.clip.frames, next.clip.nominal)));
-      show(heads.out, h("strong", {}, "できあがり"), h("span", { class: "num" }, next.plan.total), h("span", { class: difference ? "caution" : "" }, list.length ? (difference ? `目標 ${next.params.seconds}秒` : "ぴったり") : ""));
+      show(heads.out, h("strong", {}, "提案"), h("span", { class: "num" }, next.plan.total), h("span", { class: difference ? "caution" : "" }, list.length ? (difference ? `目標 ${next.params.seconds}秒` : "ぴったり") : ""));
       let at = 0;
       const parts = list.map((cut, i) => {
         const size = cut.end - cut.start;
         at += size;
         return { key: cut.id, from: cut.start, to: cut.end, tone: cut.kind === "speech" ? "teal" : "blue", label: `${i + 1} ${cut.role}`, title: cut.length, at: at - size, until: at };
       });
-      return { clip: next.clip, lines: next.lines, parts, selected: new Set([selected]), out: { frames: total, room, scale: "own", empty: "選んだカットが、ここに並びます" } };
+      return { clip: next.clip, lines: next.lines, parts, selected: new Set([selected]), out: { frames: total, room, scale: "own" } };
     },
   };
 }

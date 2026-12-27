@@ -656,9 +656,9 @@ def differences(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
     if before["id"] != after["id"]:
         return [f"開いているタイムラインが「{before['name']}」から「{after['name']}」に変わりました"]
     old, new = Board(before), Board(after)
-    out = [f"なくなったトラック: {short(track)}" for track in old.tracks if track not in new.tracks]
+    out = [f"消去したトラック: {short(track)}" for track in old.tracks if track not in new.tracks]
     out += [f"増えたトラック: {short(track)}" for track in new.tracks if track not in old.tracks]
-    out += [f"なくなった: {old.place(key)}" for key in old.clips if key not in new.clips]
+    out += [f"消去: {old.place(key)}" for key in old.clips if key not in new.clips]
     out += [f"増えた: {new.place(key)}" for key in new.clips if key not in old.clips]
     moved: dict[float, list[str]] = {}
     for key, (track, a) in old.clips.items():
@@ -709,7 +709,7 @@ def _marker_differences(old: Board, new: Board) -> list[str]:
         if alike:  # rather the last one, because the first ones may have gone before the start of the timeline
             places[alike[-1]] = to
             del left[to]
-    out = [f"なくなったマーカー: {old.marker(frame)}" for frame in along if frame not in places]
+    out = [f"消去したマーカー: {old.marker(frame)}" for frame in along if frame not in places]
     moved: dict[int, list[str]] = {}
     for frame in along:
         if shift := int(places.get(frame, frame)) - int(frame):

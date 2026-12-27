@@ -225,7 +225,7 @@ class StudioTools:
                 have = sum(c.length for c in cuts)
                 raise ValueError(f"選んだカットでは {args['length_seconds']:g} 秒に合いません（調整しても {length_label(have, clip.rate)}）。カットを{'足して' if missing > 0 else '減らして'}ください。")
         start_tc = "01:00:00;00" if fmt.drop else "01:00:00:00"
-        options = builder.Options(re.sub(r'[\\/:*?"<>|]', "_", str(args["name"])).strip()[:120], start_tc, "auto", digest.DEFAULTS["crossfade_seconds"], 0.0)
+        options = builder.Options(re.sub(r'[\\/:*?"<>|]', "_", str(args["name"])).strip()[:120], start_tc, "auto", digest.fades(fmt.rate)["crossfade_frames"])
         return project_id, clip, cuts, fmt, options
 
     @staticmethod

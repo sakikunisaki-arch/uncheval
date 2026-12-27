@@ -16,7 +16,7 @@ from typing import Any, Protocol
 from . import resolve_scripts as scripts
 from .mcp_bridge import ScriptFailure
 from .resolve_api import Clip, ResolveApi, describe_timeline, stand_in_name
-from .timecode import Format, Rate, frames_to_tc, length_label, seconds_to_frames, tc_to_frames
+from .timecode import Format, frames_to_tc, length_label, tc_to_frames
 
 BATCH = 40
 TRACKS = {"mono": "モノ", "stereo": "ステレオ"}
@@ -45,9 +45,12 @@ class Options:
     name: str
     start_tc: str = "01:00:00:00"
     audio: str = "auto"  # auto / keep / stereo
-    crossfade_seconds: float = 0.0
-    fade_out_seconds: float = 0.0
+    crossfade_frames: int = 0  # of the timeline
+    fade_out_frames: int = 0
     marks: list[dict[str, Any]] = field(default_factory=list)  # one entry per cut, see BUILD_MARK
+
+    def __post_init__(self) -> None:
+        self.crossfade_frames += self.crossfade_frames % 2  # centred on the cut, so the length has to be even
 
 
 class BuildError(Exception):
@@ -86,12 +89,6 @@ def audio_plan(clip: Clip, choice: str) -> tuple[list[str], bool]:
     pair = len(tracks) >= 2 and tracks[0] == tracks[1] == "mono"
     merge = pair and (choice == "stereo" or (choice == "auto" and len(tracks) == 2))
     return (["stereo"], True) if merge else (tracks, False)
-
-
-def even_frames(seconds: float, rate: Rate) -> int:
-    """Crossfades sit centred on the cut, so their length has to be even."""
-    frames = seconds_to_frames(seconds, rate)
-    return frames + frames % 2
 
 
 def refusal(clip: Clip, fmt: Format) -> str:
@@ -141,7 +138,7 @@ def preview(cuts: list[Any], clip: Clip, fmt: Format, options: Options, existing
     tracks, merge = audio_plan(clip, options.audio)
     placed = lay_out(cuts, clip, fmt, options.start_tc) if cuts else []
     total = sum(p.counts for p in placed) // (2 if fmt.interlaced else 1)
-    fade = even_frames(options.crossfade_seconds, fmt.rate)
+    fade = options.crossfade_frames
     changes = [
         {"label": "新しいタイムライン", "value": options.name},
         {"label": "設定", "value": f"{fmt.label}、開始 {frames_to_tc(tc_to_frames(options.start_tc, fmt.rate, fmt.drop), fmt.rate, fmt.drop)}"},
@@ -152,12 +149,12 @@ def preview(cuts: list[Any], clip: Clip, fmt: Format, options: Options, existing
         changes.append({"label": "音声", "value": sound})
         if fade and len(cuts) > 1:
             changes.append({"label": "音のつなぎ", "value": f"編集点ごとに {fade} フレームのクロスフェード"})
-            half = even_frames(options.crossfade_seconds, clip.rate) // 2
+            half = math.ceil(fade * clip.rate.exact / fmt.rate.exact / 2)
             short = [i for i, (a, b) in enumerate(zip(cuts, cuts[1:], strict=False), 1) if a.end + half > clip.frames or b.start < half]
             if short:
                 warnings.append(f"素材の端に近いため、クロスフェードを付けられないつなぎがあります（{'、'.join(map(str, short))} 番目の後）。")
-        if options.fade_out_seconds > 0 and placed:
-            out = min(seconds_to_frames(options.fade_out_seconds, fmt.rate), placed[-1].counts // (2 if fmt.interlaced else 1))
+        if options.fade_out_frames > 0 and placed:
+            out = min(options.fade_out_frames, placed[-1].counts // (2 if fmt.interlaced else 1))
             changes.append({"label": "末尾", "value": f"音声を {out} フレームでフェードアウト"})
     if options.marks:
         off = sum(1 for m in options.marks if m.get("disable"))
@@ -248,8 +245,8 @@ async def _build(
                 scripts.BUILD_AUDIO,
                 **own,
                 merge_stereo=merge,
-                crossfade=even_frames(options.crossfade_seconds, fmt.rate) * unit if len(cuts) > 1 else 0,
-                fade_out=seconds_to_frames(options.fade_out_seconds, fmt.rate) * unit,
+                crossfade=options.crossfade_frames * unit if len(cuts) > 1 else 0,
+                fade_out=options.fade_out_frames * unit,
             )
         marks: dict[str, list[int]] = {}  # what: [wanted, done]
         if options.marks:
@@ -262,7 +259,7 @@ async def _build(
                 part = await api.write(scripts.BUILD_MARK, **own, marks=wishes[i : i + BATCH])
                 marks = {k: [a + b for a, b in zip(marks.get(k, [0, 0]), v, strict=True)] for k, v in part.items()}
 
-        progress("できあがりを測って確かめています")
+        progress("作成したタイムラインを測って確かめています")
         report = await measure(api, project_id, made["id"], clip, cuts, placed, fmt, before=before)
         report["checks"] += _sound_checks(sound, tracks, merge, options)
         if options.marks:
@@ -472,7 +469,7 @@ def _sound_checks(sound: dict[str, Any], tracks: list[str], merge: bool, options
         out.append(_check("ステレオ化", "全カット", "全カット" if sound.get("merged") else "一部できていません", bool(sound.get("merged"))))
     if tracks and sound.get("joins"):
         out.append(_check("クロスフェード", f"{sound['joins']} か所", f"{sound['crossfades']} か所", sound["joins"] == sound["crossfades"]))
-    if tracks and options.fade_out_seconds > 0:
+    if tracks and options.fade_out_frames > 0:
         out.append(_check("末尾のフェードアウト", "あり", "あり" if sound.get("fade_out") else "なし", bool(sound.get("fade_out"))))
     return out
 

@@ -8,13 +8,14 @@ fitted to the target. All numbers are frames of the source clip, whatever its ra
 from __future__ import annotations
 
 from bisect import bisect_left
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from typing import Any
 
 from .prompts import ROLES
 from .resolve_api import Clip
-from .timecode import Format, length_label, length_to_frames, seconds_to_frames
+from .timecode import Format, Rate, length_label, length_to_frames, seconds_to_frames
 from .transcript import Line, clock
 
 DEFAULTS: dict[str, Any] = {
@@ -23,10 +24,16 @@ DEFAULTS: dict[str, Any] = {
     "brief": "",
     "use_transcript": True,
     "use_vision": True,
-    "crossfade_seconds": 0.27,
-    "fade_out_seconds": 0.67,
+    "crossfade_frames": 8,  # of the timeline; `fades` gives those that suit its rate
+    "fade_out_frames": 20,
     "audio": "auto",  # auto / keep / stereo
 }
+
+
+def fades(rate: Rate, crossfade: float = 0.27, fade_out: float = 0.67) -> dict[str, int]:
+    """Seconds as the frames that a digest is set to. A crossfade sits centred on the cut, so its length is even."""
+    join = seconds_to_frames(crossfade, rate)
+    return {"crossfade_frames": join + join % 2, "fade_out_frames": seconds_to_frames(fade_out, rate)}
 
 
 @dataclass
@@ -46,6 +53,12 @@ class Candidate:
     picture: int | None = None
     text_strength: int | None = None
     what: str = ""
+    told: list[int] = field(default_factory=list)  # parts of the outline that are spoken of here
+    shown: list[int] = field(default_factory=list)  # parts whose picture was seen here
+
+    @property
+    def parts(self) -> set[int]:
+        return {*self.told, *self.shown}
 
 
 @dataclass
@@ -66,6 +79,7 @@ class Cut:
     score: int = 3
     locked: bool = False
     notes: list[str] = field(default_factory=list)
+    parts: list[int] = field(default_factory=list)  # of the outline, from 1
 
     @property
     def length(self) -> int:
@@ -85,6 +99,9 @@ def target_frames(seconds: float, fmt: Format, clip: Clip) -> int:
         return in_timeline
     return round(in_timeline / fmt.rate.exact * clip.rate.exact)
 
+
+#: A picture this close to the words about a scene is taken to belong to it.
+NEAR_SECONDS = 20.0
 
 # -- candidates -----------------------------------------------------------------------------
 
@@ -123,7 +140,45 @@ def picture_candidate(n: int, line: Line, middle: int, clip: Clip, *, score: int
     return Candidate(n, "picture", line.n, line.n, start, min(high, max(start + 1, start + 2 * half)), low, high, "画", score, reason)
 
 
-def read_picks(answer: Any, lines: list[Line], first: int, last: int, clip: Clip, start_number: int) -> list[Candidate]:
+def read_outline(answer: Any, most: int) -> dict[str, Any] | None:
+    """What the programme is about and the parts a digest of it should have, or nothing if either is missing.
+
+    A scene of the summary that no part shows becomes a part of its own: whoever reads the summary expects it.
+    """
+    if not isinstance(answer, dict):
+        return None
+    parts = []
+    for item in answer.get("parts") if isinstance(answer.get("parts"), list) else []:
+        tells = str(item.get("tells") or "").strip()[:80] if isinstance(item, dict) else ""
+        if tells:
+            scene = item.get("scene") if isinstance(item.get("scene"), int) else 0
+            parts.append({"role": item.get("role") if item.get("role") in ROLES else "話題", "tells": tells, "shows": str(item.get("shows") or "").strip()[:60], "scene": scene})
+    summary = str(answer.get("summary") or "").strip()[:600]
+    if not summary or not parts:
+        return None
+    if len(parts) > most:  # the last one is the ending
+        parts = [*parts[: most - 1], parts[-1]] if most > 1 else parts[:1]
+    scenes = [str(s).strip()[:60] for s in answer.get("scenes")] if isinstance(answer.get("scenes"), list) else []
+    for n, scene in enumerate(scenes[:most], 1):
+        if not scene or any(p["scene"] == n or scene in (p["tells"], p["shows"]) for p in parts):
+            continue
+        if len(parts) >= most:
+            spare = [i for i, p in enumerate(parts[1:-1], 1) if not p["scene"]]
+            if not spare:
+                break
+            del parts[spare[-1]]
+        parts.insert(max(1, len(parts) - 1), {"role": "見せ場", "tells": scene, "shows": scene, "scene": n})
+    return {"summary": summary, "theme": str(answer.get("theme") or "").strip()[:120], "parts": [{k: p[k] for k in ("role", "tells", "shows")} for p in parts]}
+
+
+def outline_for_model(outline: dict[str, Any] | None) -> str:
+    if not outline:
+        return ""
+    parts = "\n".join(f"{i}. {part['role']}: {part['tells']}" + (f"（画: {part['shows']}）" if part.get("shows") else "") for i, part in enumerate(outline["parts"], 1))
+    return f"番組の要約: {outline['summary']}\n主題: {outline['theme']}\n構成案:\n{parts}\n"
+
+
+def read_picks(answer: Any, lines: list[Line], first: int, last: int, clip: Clip, start_number: int, parts: int = 0) -> list[Candidate]:
     """Validate what the model picked from the lines first..last."""
     out: list[Candidate] = []
     longest = seconds_to_frames(14, clip.rate)
@@ -132,6 +187,7 @@ def read_picks(answer: Any, lines: list[Line], first: int, last: int, clip: Clip
         try:
             a, b = int(item["from"]), int(item.get("to") or item["from"])
             score = max(1, min(5, int(float(item.get("score") or 3))))
+            part = int(item.get("part") or 0)
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
         a, b = max(first, min(a, b)), min(last, max(a, b))
@@ -147,27 +203,110 @@ def read_picks(answer: Any, lines: list[Line], first: int, last: int, clip: Clip
         if any(lines[n - 1].unreliable for n in range(found.line_from, found.line_to + 1)):
             found.score = max(1, found.score - 1)
             found.reason = f"{found.reason}（聞き取り不確か）"
+        found.told = [part] if 1 <= part <= parts else []
         out.append(found)
     return out
 
 
+def quiet_near(spoken: list[Candidate], quiet: list[Line], most: int, clip: Clip) -> list[Line]:
+    """Pauses beside the words about the parts of the outline: that is where a scene is usually shown.
+
+    Every candidate gets its nearest pause before any gets a second one, the strongest candidates first.
+    """
+    near = seconds_to_frames(NEAR_SECONDS, clip.rate)
+    beside = []
+    for c in sorted((c for c in spoken if c.told), key=lambda c: -c.score):
+        away = {line.n: max(line.start - c.end, c.start - line.end, 0) for line in quiet}
+        beside.append(sorted((line for line in quiet if away[line.n] <= near), key=lambda line: away[line.n]))
+    out: dict[int, Line] = {}
+    for turn in range(3):
+        for rows in beside:
+            if turn < len(rows) and len(out) < most:
+                out.setdefault(rows[turn].n, rows[turn])
+    return list(out.values())
+
+
 def without_overlaps(candidates: list[Candidate]) -> list[Candidate]:
-    """The better one wins when two candidates share lines."""
+    """The better one wins when two candidates share lines. What the other one tells of the outline is then told by it."""
     kept: list[Candidate] = []
     for c in sorted(candidates, key=lambda c: (-c.score, c.start)):
-        if all(c.end <= k.start or c.start >= k.end for k in kept):
+        shared = [k for k in kept if c.end > k.start and c.start < k.end]
+        if not shared:
             kept.append(c)
+        for k in shared:
+            if 2 * (min(c.end, k.end) - max(c.start, k.start)) >= c.end - c.start:
+                k.told, k.shown = sorted({*k.told, *c.told}), sorted({*k.shown, *c.shown})
     kept.sort(key=lambda c: c.start)
     for n, c in enumerate(kept, 1):
         c.n = n
     return kept
 
 
+def shortlist(candidates: list[Candidate], most: int) -> list[Candidate]:
+    """Strongest first, but before all others the best two that tell, and the best two that show, every part of the outline."""
+    told, shown = Counter(), Counter()
+    first, rest = [], []
+    for c in sorted(candidates, key=lambda c: -c.score):
+        wanted = any(told[p] < 2 for p in c.told) or any(shown[p] < 2 for p in c.shown)
+        told.update(c.told)
+        shown.update(c.shown)
+        (first if wanted else rest).append(c)
+    return (first + rest)[:most]
+
+
+def holders(pool: list[Candidate], clip: Clip) -> dict[int, dict[int, int]]:
+    """For every part of the outline the numbers of the candidates that do it justice, and how well.
+
+    The best is a picture of it at the place where it is spoken of. Many pictures of a programme look
+    alike, so one from elsewhere only counts when there is none at that place.
+    """
+    near = seconds_to_frames(NEAR_SECONDS, clip.rate)
+    out: dict[int, dict[int, int]] = {}
+    for part in sorted({p for c in pool for p in c.parts}):
+        told = [c for c in pool if part in c.told]
+        there = [c for c in pool if part in c.shown and any(c.start < t.end + near and t.start < c.end + near for t in told)]
+        out[part] = {c.n: c.score + 3 * (part in c.shown) + 2 * (part in c.told) for c in there or pool if part in c.parts}
+    return out
+
+
+def _needed(chosen: list[Candidate], fitting: dict[int, dict[int, int]]) -> dict[int, set[int]]:
+    """By candidate, the parts that would be lost without it."""
+    out: dict[int, set[int]] = {c.n: set() for c in chosen}
+    for part, those in fitting.items():
+        have = [c.n for c in chosen if c.n in those]
+        if len(have) == 1:
+            out[have[0]].add(part)
+    return out
+
+
+def cover(order: list[Candidate], pool: list[Candidate], fitting: dict[int, dict[int, int]], most: int) -> list[Candidate]:
+    """The order of the model, with a cut for every part of the outline that has a candidate.
+
+    Beyond `most` cuts, one that no part needs makes room, but never the opening or the ending.
+    """
+    chosen, known = list(order), {c.n: c for c in pool}
+    for part, those in fitting.items():
+        if any(c.n in those for c in chosen):
+            continue
+        best = known[max(those, key=lambda n: (those[n], -(known[n].end - known[n].start)))]
+        if len(chosen) >= most:
+            needed = _needed(chosen, fitting)
+            if spare := [c for c in chosen[1:-1] if not needed[c.n]]:
+                chosen.remove(min(spare, key=lambda c: (bool(c.parts), c.score)))
+        before = [i for i, c in enumerate(chosen) if c.parts and min(c.parts) < part]
+        chosen.insert(before[-1] + 1 if before else 0, best)
+    return chosen
+
+
 def candidate_for_model(c: Candidate, clip: Clip, heard: bool = True) -> str:
     """`heard`: somebody listened, so that a picture without words is known to have none."""
     seconds = (c.end - c.start) / float(clip.rate.exact)
     text = (c.text if len(c.text) <= 90 else f"{c.text[:90]}…") if c.kind == "speech" else f"{'（語りなし）' if heard else ''}{c.what or '画'}"
-    return f"{c.n}|{c.role}|{clock(c.start, clip)}|{seconds:.1f}秒|{c.score}|{text}"
+    if c.kind == "speech" and c.what:
+        text += f"／画: {c.what}"
+    parts = "、".join(f"構成{'・'.join(map(str, those))}の{what}" for those, what in ((c.told, "話"), (c.shown, "画")) if those)
+    role = f"{c.role}（{parts}）" if parts else c.role
+    return f"{c.n}|{role}|{clock(c.start, clip)}|{seconds:.1f}秒|{c.score}|{text}"
 
 
 def read_order(answer: Any, candidates: list[Candidate]) -> list[Candidate]:
@@ -303,14 +442,18 @@ def to_cut(c: Candidate, number: int) -> Cut:
     notes = []
     if (c.text_strength or 0) >= 2:
         notes.append("テロップが目立つ画です。文字を除いても使えるか確かめてください。")
-    return Cut(f"c{number}", c.kind, c.role, c.reason, c.text or c.what, c.line_from, c.line_to, c.start, c.end, c.low, c.high, c.start, c.end, c.score, False, notes)
+    return Cut(f"c{number}", c.kind, c.role, c.reason, c.text or c.what, c.line_from, c.line_to, c.start, c.end, c.low, c.high, c.start, c.end, c.score, False, notes, sorted(c.parts))
 
 
-def make_plan(order: list[Candidate], pool: list[Candidate], target: int, clip: Clip, lines: list[Line]) -> tuple[list[Cut], list[str]]:
-    """Cuts for the wanted length, from the model's order and the remaining candidates."""
+def make_plan(order: list[Candidate], pool: list[Candidate], target: int, clip: Clip, lines: list[Line], most: int = 60) -> tuple[list[Cut], list[str]]:
+    """Cuts for the wanted length, from the model's order and the remaining candidates.
+
+    Every part of the outline keeps a cut as long as the length allows it.
+    """
     notes: list[str] = []
-    chosen = list(order)
-    unused = sorted((c for c in pool if c not in chosen), key=lambda c: -c.score)
+    fitting = holders(pool, clip)
+    chosen = cover(order, pool, fitting, most)
+    unused = sorted((c for c in pool if c not in chosen), key=lambda c: -c.score - bool(c.parts))
 
     known: dict[int, tuple[Candidate, Cut, _Room]] = {}  # holds the candidate, so that its id stays its own
 
@@ -337,8 +480,19 @@ def make_plan(order: list[Candidate], pool: list[Candidate], target: int, clip: 
         if shorter and longest.end - longest.start > target // max(2, len(chosen)) * 1.4:
             chosen[chosen.index(longest)] = shorter
             continue
-        inner = chosen[1:-1] or chosen
-        weakest = min(inner, key=lambda c: (c.score, -(c.end - c.start)))
+        inner, needed = chosen[1:-1] or chosen, _needed(chosen, fitting)
+        weakest = min(inner, key=lambda c: (len(needed[c.n]), c.score, -(c.end - c.start)))
+        if needed[weakest.n]:  # a shorter one for the same part, before a part is lost
+            swaps = [
+                (old in inner, -old.score, saved, i, k)
+                for i, old in enumerate(chosen)
+                for k, new in enumerate(unused)
+                if needed[old.n] and all(new.n in fitting[p] for p in needed[old.n]) and (saved := alone(old).shortest - alone(new).shortest) > 0
+            ]
+            if swaps:
+                *_, i, k = max(swaps)
+                chosen[i], unused[k] = unused[k], chosen[i]
+                continue
         chosen.remove(weakest)
         notes.append(f"長さに収まらないため、候補「{(weakest.text or weakest.what or weakest.reason)[:18]}」は入れていません。")
     # Too short: add candidates, as long as they fit. The opening and the closing cut stay.
@@ -376,7 +530,10 @@ def _without_last_line(c: Candidate, lines: list[Line], clip: Clip) -> Candidate
     if c.kind != "speech" or c.line_to <= c.line_from:
         return None
     shorter = speech_candidate(c.n, lines, c.line_from, c.line_to - 1, c.role, c.score, c.reason, clip)
-    return shorter if shorter and shorter.line_to < c.line_to else None
+    if not shorter or shorter.line_to >= c.line_to:
+        return None
+    shorter.told, shorter.shown, shorter.what, shorter.picture = c.told, c.shown, c.what, c.picture
+    return shorter
 
 
 # -- editing by the user ----------------------------------------------------------------------

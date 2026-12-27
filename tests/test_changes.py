@@ -552,13 +552,13 @@ class ForecastTest(ForecastCase):
         self.assertTrue(self.act("edit_delete_clips", told.send)["ok"])
         after = await self.api.timeline_items(await self.api.project_id(), None)
         lines = [line for line in changes.differences(before, after) if "マーカー" in line]
-        self.assertEqual(lines, ["なくなったマーカー: 01:00:01;00 Blue 前", '動いたマーカー: 01:00:03;00 から後ろの 5 個が 2"00 前へ'])
+        self.assertEqual(lines, ["消去したマーカー: 01:00:01;00 Blue 前", '動いたマーカー: 01:00:03;00 から後ろの 5 個が 2"00 前へ'])
         self.assertEqual({n: about["name"] for n, about in timeline.markers.items()}, {0: "頭", 60: "中", **{n - 120: "後" for n in behind}})
         self.assertEqual([line for line in changes.differences(after, after) if "マーカー" in line], [])
         del timeline.markers[0]
         timeline.AddMarker(10, "Red", "新", "", 1)
         last = await self.api.timeline_items(await self.api.project_id(), None)
-        self.assertEqual(changes.differences(after, last), ["なくなったマーカー: 01:00:00;00 Blue 頭", "増えたマーカー: 01:00:00;05 Red 新"])
+        self.assertEqual(changes.differences(after, last), ["消去したマーカー: 01:00:00;00 Blue 頭", "増えたマーカー: 01:00:00;05 Red 新"])
         for frame in (190, 200):  # a clip that only begins later takes no marker along
             timeline.AddMarker(frame, "Blue", "後", "", 1)
         before = await self.api.timeline_items(await self.api.project_id(), None)
@@ -823,7 +823,7 @@ class ChatTest(ForecastCase):
         self.assertEqual(card["hits"], [title.uid])
         self.assertIn("V2「", next(row["value"] for row in card["rows"] if row["label"] == "切り取られるクリップ"))
         self.assertIn("全トラックから切り取られ", " ".join(card["warnings"]))
-        self.assertTrue(any(line.startswith("なくなった: V2") for line in after["changes"]))
+        self.assertTrue(any(line.startswith("消去: V2") for line in after["changes"]))
 
     async def test_ripple_with_a_sound_that_begins_earlier(self):
         """A split edit: the time of the picture goes, and what the sound has before it stays."""
@@ -867,7 +867,7 @@ class ChatTest(ForecastCase):
         self.assertTrue(self.act("timeline_manage_track", told.send)["ok"])
         self.assertTrue(timeline.video[1][0].SetClipEnabled(False))
         found = changes.differences(before, await self.api.timeline_items(await self.api.project_id(), None))
-        self.assertEqual([line.split("」")[0] for line in found], ["なくなったトラック: ST1", "なくなった: ST1「これは字幕です", "無効になった: V2「Text+"])
+        self.assertEqual([line.split("」")[0] for line in found], ["消去したトラック: ST1", "消去: ST1「これは字幕です", "無効になった: V2「Text+"])
 
     async def test_a_refusal_reaches_the_model_and_nothing_runs(self):
         self.full(self.call("edit_add_clips", clips=[INTERVIEW]), "置けませんでした。")
@@ -1086,7 +1086,7 @@ class DifferenceTest(ForecastCase):
         after = await self.api.timeline_items(await self.api.project_id(), None)
         gone, moved, many = [], [], {}
         for line in changes.differences(before, after):
-            if found := re.fullmatch(r"なくなったマーカー: (\S+) Blue (\S+)", line):
+            if found := re.fullmatch(r"消去したマーカー: (\S+) Blue (\S+)", line):
                 gone.append((found[1], found[2]))
             elif found := re.fullmatch(r"動いたマーカー: (\S+) Blue (\S+) → (\S+)", line):
                 moved.append((found[1], found[2], found[3]))
@@ -1145,7 +1145,7 @@ class DifferenceTest(ForecastCase):
         timeline.AddMarker(60, "Blue", "確認", "", 1)
         after = await self.api.timeline_items(await self.api.project_id(), None)
         self.assertEqual(changes.differences(before, after), ["増えたマーカー: 01:00:01;00 Blue 確認"])
-        self.assertEqual(changes.differences(after, before), ["なくなったマーカー: 01:00:01;00 Blue 確認"])
+        self.assertEqual(changes.differences(after, before), ["消去したマーカー: 01:00:01;00 Blue 確認"])
 
     async def test_markers_at_random(self):
         """The same with clips that are deleted as well, with ripple or without, and with locked tracks."""

@@ -68,7 +68,7 @@ class TurnTest(AgentCase):
         await self.agent._task
         card = self.entries("tool")[-1]
         self.assertEqual((card["state"], len(self.resolve.open.current.video[0])), ("done", 2))
-        self.assertEqual(len([c for c in card["changes"] if c.startswith("なくなった")]), 2, "picture and sound")
+        self.assertEqual(len([c for c in card["changes"] if c.startswith("消去")]), 2, "picture and sound")
         self.assertIn("changed", json.loads(self.agent.messages[-2]["content"]))
 
     async def test_linked_sound_is_named_before_the_approval(self):

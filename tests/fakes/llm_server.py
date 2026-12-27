@@ -125,8 +125,17 @@ def answer_by_rule(payload: dict[str, Any]) -> dict[str, Any]:
     system = str(payload["messages"][0]["content"])
     last = payload["messages"][-1]["content"]
     shape = json.dumps((payload.get("response_format") or {}).get("json_schema", {}).get("schema", {}).get("properties", {}))
+    if '"scenes"' in shape:
+        parts = [{"role": role, "tells": reason, "shows": "", "scene": 0} for part, role, _, reason in HIGHLIGHTS if part in last]
+        if not parts:  # only notes of the ranges are at hand
+            parts = [{"role": "導入", "tells": "番組を伝える", "shows": "", "scene": 0}, {"role": "締め", "tells": "余韻を残す", "shows": "", "scene": 0}]
+        return _json({"summary": "島の灯台と、それを守る人の一年。灯りを消す話が出て、島の人が動き、灯りは残る。", "theme": "灯りは、帰ってくる人のためにある。", "scenes": [], "parts": parts[:3] + parts[-2:] if len(parts) > 5 else parts}, "全体の流れをつかんでから、構成を考えます。")
+    if '"note"' in shape:
+        return _json({"note": f"灯台の話の一部。{len(last.splitlines())} 行。"}, "この範囲の話をまとめます。")
     if '"picks"' in shape:
-        picks = [{"from": int(n), "to": int(n), "role": role, "score": score, "reason": reason} for n, _, _, text in _rows(last, 4) for part, role, score, reason in HIGHLIGHTS if part in text]
+        plan = dict(re.findall(r"^(\d+)\. [^:]+: (.+?)(?:（画: .*）)?$", last, re.M))
+        numbers = {tells: int(n) for n, tells in plan.items()}
+        picks = [{"from": int(n), "to": int(n), "role": role, "score": score, "reason": reason, "part": numbers.get(reason, 0)} for n, _, _, text in _rows(last, 4) for part, role, score, reason in HIGHLIGHTS if part in text]
         return _json({"picks": picks}, "それぞれの行を、単独で意味が通るか、番組の主題に触れているかで比べています。")
     if '"order"' in shape:
         order, seen = [], set()

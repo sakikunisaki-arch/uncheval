@@ -42,17 +42,24 @@ export function openBuild(job) {
 
   // The right side follows while typing, so that the button is never pressed on an old state.
   let waiting = 0;
+  let pending = {}; // of every field, as the next one may follow at once
   const typed = (change) => {
     accept.disabled = true;
+    const next = change();
+    pending = { ...pending, ...next, params: { ...pending.params, ...next.params } };
     clearTimeout(waiting);
-    waiting = setTimeout(() => refresh(change()), 350);
+    waiting = setTimeout(() => {
+      const all = pending;
+      pending = {};
+      refresh(all);
+    }, 350);
   };
   const name = h("input", { type: "text", value: view.name, maxlength: 120, oninput: () => typed(() => ({ name: name.value })) });
   const start = h("input", { type: "text", class: "num tc", value: view.start_tc, oninput: () => typed(() => ({ start_tc: start.value })) });
   const format = formatField(view.clip, view.format, (value) => refresh({ format: value || view.clip.format }));
-  const number = (key, label, note) => {
-    const input = h("input", { type: "number", class: "num short", min: 0, max: 5, step: 0.01, value: params[key], oninput: () => typed(() => ({ params: { [key]: input.value } })) });
-    return field(label, h("span", { class: "row" }, input, "秒"), note);
+  const frames = (key, label, max, step, note) => {
+    const input = h("input", { type: "number", class: "num short", min: 0, max, step, value: params[key], oninput: () => typed(() => ({ params: { [key]: input.value } })) });
+    return field(label, h("span", { class: "row" }, input, "フレーム"), note);
   };
   const sound = h("select", { onchange: () => refresh({ params: { audio: sound.value } }) }, options([["auto", "おまかせ（モノ2本ならステレオにまとめる）"], ["stereo", "CH1・2 をステレオにまとめる"], ["keep", "素材のトラックのまま"]], params.audio));
   const kinds = h("div", { class: "choices", role: "radiogroup", "aria-label": "作るもの" }, [
@@ -65,7 +72,7 @@ export function openBuild(job) {
     wide: true,
     body: h("div", { class: "build" },
       h("div", { class: "stack" }, kind === "sort" && kinds, field("名前", name), field("設定", format.el), field("開始タイムコード", start),
-        kind === "digest" && [field("音声", sound), number("crossfade_seconds", "音のつなぎ", "編集点ごとの短いクロスフェード。0 で付けません。"), number("fade_out_seconds", "末尾のフェードアウト")]),
+        kind === "digest" && [field("音声", sound), frames("crossfade_frames", "音のつなぎ", 300, 2, "編集点ごとの短いクロスフェード。編集点を中心に付けるため、偶数で指定します（奇数は1フレーム長くします）。0 で付けません。"), frames("fade_out_frames", "末尾のフェードアウト", 600, 1, "0 で付けません。")]),
       summary),
     footer: [button("やめる", () => dialog.close()), accept],
   });

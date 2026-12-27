@@ -115,6 +115,18 @@ def lines_without_transcript(clip: Clip) -> list[Line]:
     return _finish(_silence(0, clip.frames, seconds_to_frames(step, clip.rate)), clip)
 
 
+def words_around(lines: list[Line], frame: int) -> str:
+    """What is said at a frame, or before and after it, as a hint to what its picture shows."""
+    spoken = [line for line in lines if line.kind == "speech"]
+    now = next((line for line in spoken if line.start <= frame < line.end), None)
+    if now:
+        return f"（この時の語り: {now.text[:60]}）"
+    before = next((line for line in reversed(spoken) if line.end <= frame), None)
+    after = next((line for line in spoken if line.start > frame), None)
+    hints = [f"{when}の語り: {line.text[:60]}" for when, line in (("直前", before), ("直後", after)) if line]
+    return f"（{'　'.join(hints)}）" if hints else ""
+
+
 def longest_silences(lines: list[Line], limit: int, clip: Clip) -> list[Line]:
     """Up to `limit` silences: the longest, and an even choice among those of about the same length."""
 

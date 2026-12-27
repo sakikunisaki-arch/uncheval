@@ -5,7 +5,7 @@ from unittest import mock
 from uncheval import builder
 from uncheval import resolve_scripts as scripts
 from uncheval.builder import BuildError, Options
-from uncheval.digest import default_cut_count, make_plan, simple_order, speech_candidate, target_frames, without_overlaps
+from uncheval.digest import default_cut_count, fades, make_plan, simple_order, speech_candidate, target_frames, without_overlaps
 from uncheval.jobs import _Span
 from uncheval.mcp_bridge import ScriptFailure, ToolResult
 from uncheval.resolve_api import Clip, stand_in_name
@@ -37,7 +37,7 @@ class BuildCase(StudioCase):
     async def build(self, clip, cuts, fmt=None, **options):
         fmt = fmt or clip.format
         start = "01:00:00;00" if fmt.drop else "01:00:00:00"
-        options = Options(**{"name": "新規", "start_tc": start, "crossfade_seconds": 0.27, "fade_out_seconds": 0.67, **options})
+        options = Options(**{"name": "新規", "start_tc": start, **fades(fmt.rate), **options})
         return await builder.build(self.api, self.resolve.open.uid, clip, cuts, fmt, options, lambda _: None)
 
     def assertUntouched(self, names=("本編_納品版",)):
@@ -155,9 +155,9 @@ class FormatMatrixTest(BuildCase):
         self.studio()
         clip, cuts = await self.plan(INTERVIEW)
         for fps in ("29.97", "23.976", "59.94"):
-            await self.build(clip, cuts, shape(fps), name=fps, crossfade_seconds=0.5)
+            await self.build(clip, cuts, shape(fps), name=fps, crossfade_frames=15)
             lengths = {x.end - x.start for x in self.resolve.open.current.audio[0] if x.kind == "transition"}
-            self.assertTrue(lengths and all(n % 2 == 0 for n in lengths), (fps, lengths))
+            self.assertEqual(lengths, {16}, fps)
 
 
 class ProjectSettingsTest(BuildCase):
@@ -441,9 +441,9 @@ class SafetyTest(BuildCase):
         self.studio()
         clip = await self.clip(PROGRAMME)
         cuts = [_Span(100, 200), _Span(400, 409)]
-        shown = builder.preview(cuts, clip, clip.format, Options("新規", "01:00:00;00", fade_out_seconds=0.67), [])
+        shown = builder.preview(cuts, clip, clip.format, Options("新規", "01:00:00;00", fade_out_frames=20), [])
         self.assertIn("音声を 9 フレームでフェードアウト", [c["value"] for c in shown["changes"]])
-        self.assertTrue((await self.build(clip, cuts, crossfade_seconds=0.0))["ok"])
+        self.assertTrue((await self.build(clip, cuts, crossfade_frames=0))["ok"])
         self.assertEqual(self.resolve.open.current.audio[0][-1].fades, {"FadeIn": 0, "FadeOut": 18})  # fields
 
     async def test_used_ranges_of_a_finished_edit(self):

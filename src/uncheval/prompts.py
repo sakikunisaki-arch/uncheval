@@ -7,6 +7,7 @@ weak guess) is enforced in digest.py, sorting.py and builder.py instead of being
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
 
 CHAT_RULES = """あなたは DaVinci Resolve で作業する編集者の助手です。日本語で、短く具体的に答えます。
@@ -36,11 +37,66 @@ def chat_system(extra: str, limits: dict[str, list[str]] | None = None) -> str:
 
 ROLES = ("導入", "題名", "話題", "画", "山場", "見せ場", "締め")
 
+#: For a programme that does not fit into one question.
+DIGEST_NOTES = """番組の文字起こしの一部を渡します。各行は「時刻 発話」です。
+この範囲で、誰が何を語り、何が起きたかを、順を追って200字以内でまとめてください。印象に残る場面や、撮り方の工夫が語られていれば、それも書く。
+後で全体の要約を作るための控えです。発話にないことは書かない。JSON だけを返す。"""
+
+DIGEST_NOTES_SCHEMA: dict[str, Any] = {"type": "object", "properties": {"note": {"type": "string"}}, "required": ["note"]}
+
+DIGEST_OUTLINE = """あなたは番組の予告やダイジェストを作る編集者です。
+番組全体の文字起こし（長い番組では、範囲ごとの控え）を渡します。
+カットを選ぶ前に、番組の全体をつかみ、それに合うダイジェストの構成を考えてください。
+
+summary: 番組全体の要約。誰が、何をして、どうなるのか、流れが分かるように250字以内で。
+theme: この番組が一番伝えたいこと。一文、40字以内。
+scenes: summary に書いた具体的な場面、出来事、撮り方のうち、画面で見せたいもの。1つずつ分け、大事な順に、各30字以内。summary に書いたものを落とさない。
+parts: ダイジェストの構成。見せる順に並べる。role は役割、tells はそこで伝えること（40字以内）、shows はそこで見せたい画（30字以内）、scene は見せる scenes の番号（なければ 0）。
+
+構成の決め方:
+- 要約と theme から考える。tells は、この番組の内容に即して具体的に書く。
+- 最初の部分で、何の番組か分かるようにする。
+- 番組の時刻の順でなくてよい。続きを見たくなる順にする。
+- 最後の部分は、theme を言い切るか、余韻を残す。
+- 1つの部分では、1つのことだけを伝える。別の場面は、別の部分に分ける。
+- scenes のものは、必ずどれかの部分で見せる。要約を読んだ人が期待する場面が、抜けないようにする。
+- 同じことを伝える部分を2つ作らない。
+
+発話にないことは書かない。編集者からの指示があれば、それを優先する。JSON だけを返す。"""
+
+
+
+def outline_schema(least: int, most: int) -> dict[str, Any]:
+    """With the number of parts in it: small models stop at three, and the rest of the summary is then never looked for."""
+    return {
+        "type": "object",
+        "properties": {
+            "summary": {"type": "string"},
+            "theme": {"type": "string"},
+            "scenes": {"type": "array", "items": {"type": "string"}, "maxItems": most},
+            "parts": {
+                "type": "array",
+                "minItems": least,
+                "maxItems": most,
+                "items": {
+                    "type": "object",
+                    "properties": {"role": {"type": "string", "enum": list(ROLES)}, "tells": {"type": "string"}, "shows": {"type": "string"}, "scene": {"type": "integer", "minimum": 0}},
+                    "required": ["role", "tells", "shows", "scene"],
+                },
+            },
+        },
+        "required": ["summary", "theme", "scenes", "parts"],
+    }
+
+
 DIGEST_SCAN = """あなたは番組の予告やダイジェストを作る編集者です。
 番組の文字起こしの一部を渡します。各行は「行番号|時刻|長さ|発話」です。
-短いダイジェストに使えそうな場所を選んでください。
+短いダイジェストに使う場所を選んでください。
 
 選び方:
+- 番組の要約と構成案があるときは、構成案のどれかの部分を伝えられる場所を選ぶ。part に、その部分の番号を書く。
+- 構成案の部分ごとに、合う場所を2つ以上探す。その場面そのものを語っている所を、似た話より優先する。
+- 構成案に当てはまらなくても、主題を強く言い表す場所は選んでよい。そのときと、構成案がないときは、part を 0 にする。
 - その行だけ聞いても意味が分かる、言い切りの発言や語りを選ぶ。
 - 意外な事実、感情が動く瞬間、番組の主題を言い表す言葉を優先する。
 - あいさつ、つなぎ、説明の途中だけの行は選ばない。
@@ -64,8 +120,9 @@ DIGEST_SCAN_SCHEMA: dict[str, Any] = {
                     "role": {"type": "string", "enum": list(ROLES)},
                     "score": {"type": "integer", "minimum": 1, "maximum": 5},
                     "reason": {"type": "string"},
+                    "part": {"type": "integer", "minimum": 0},
                 },
-                "required": ["from", "to", "role", "score", "reason"],
+                "required": ["from", "to", "role", "score", "reason", "part"],
             },
         }
     },
@@ -73,9 +130,15 @@ DIGEST_SCAN_SCHEMA: dict[str, Any] = {
 }
 
 DIGEST_COMPOSE = """あなたは番組の予告やダイジェストを作る編集者です。
-候補の一覧から、短いダイジェストの構成を決めてください。各行は「候補番号|役割|時刻|長さ|強さ|内容」です。
+候補の一覧からカットを選び、短いダイジェストに並べてください。各行は「候補番号|役割|時刻|長さ|強さ|内容」です。
 
-構成の型:
+番組の要約と構成案があるときは、構成案に沿って選ぶ:
+- 構成案の順に、それぞれの部分を一番よく伝える候補を選ぶ。役割の後の「構成2の話」は、構成案の2番を語っている候補、「構成2の画」は、2番の画が映っている候補という意味。
+- 合う候補がある部分は、1つも飛ばさない。話と画の両方が合う候補があれば、それを選ぶ。
+- 合う候補がない部分だけは、飛ばしてよい。合わない候補で埋めない。
+- 並べたカットだけを見て、要約と主題が伝わるかを確かめる。
+
+構成案がないときの型:
 導入（何の番組か分かる語り）→ 話題（意外な事実）→ 画（語りなしの強い画）→ 山場（感情が動く瞬間）→ 見せ場 → 締め（主題を言い切る語り）
 
 決め方:
@@ -117,6 +180,14 @@ PICTURES = """映像の静止画を渡します。番号ごとに、見えるも
 大きな文字があると目立って見えますが、文字の派手さを picture に含めないでください。
 文字を取り除いても良い画かどうかで picture を決めます。JSON だけを返す。"""
 
+#: Added when there is an outline of the digest: which of its parts does a picture show?
+PICTURES_FOR_PARTS = """
+
+- parts: その画で見せられる、構成案の部分の番号。よく合う順に2つまで。
+  - 画に見えるものが、その部分の「画」に合うときだけ書く。合う部分がなければ空にする。似ているだけの画には書かない。
+  - 番号の後の語りは、何の場面かを知る手がかりに使う。スローモーションや場所の名前など、静止画だけでは分からないことは、語りで分かればそう見なしてよい。
+  - 語りにあっても、画に見えないものは書かない。"""
+
 #: Added when nothing is known of what is said: captions are then the only words there are.
 PICTURES_WITHOUT_WORDS = "この素材は、話の内容が分かりません。テロップやタイトルを読めるときは、その要点も what に入れてください（30字以内）。"
 COMPOSE_WITHOUT_WORDS = "話の内容は分かりません。画の内容だけで構成を決めてください。"
@@ -140,6 +211,17 @@ PICTURES_SCHEMA: dict[str, Any] = {
     },
     "required": ["pictures"],
 }
+
+
+def _with_parts(schema: dict[str, Any]) -> dict[str, Any]:
+    out = deepcopy(schema)
+    item = out["properties"]["pictures"]["items"]
+    item["properties"]["parts"] = {"type": "array", "items": {"type": "integer", "minimum": 1}, "maxItems": 2}
+    item["required"].append("parts")
+    return out
+
+
+PICTURES_FOR_PARTS_SCHEMA = _with_parts(PICTURES_SCHEMA)
 
 # -- sorting material ------------------------------------------------------------------------
 

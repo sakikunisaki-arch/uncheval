@@ -29,11 +29,12 @@ from .llm import LLMClient, LLMError, estimate_tokens
 from .mcp_bridge import ScriptFailure
 from .resolve_api import Clip, ResolveApi
 from .timecode import Format, frames_to_tc, length_label, length_words, tc_to_frames
-from .transcript import Line, build_lines, line_for_model, lines_without_transcript, longest_silences
+from .transcript import Line, build_lines, clock, line_for_model, lines_without_transcript, longest_silences, words_around
 
 log = logging.getLogger(__name__)
 
 CHUNK_TOKENS = 2600  # small models lose the thread in longer lists
+WHOLE_TOKENS = 12000  # to be summed up in one go, which takes less care than choosing lines
 PICTURES_PER_QUESTION = 6
 PICTURES_PER_RUN = 96
 #: What every stored job has. A file without them is damaged or from another version.
@@ -92,8 +93,16 @@ class Jobs:
         for job in self.store.all():
             if job["state"] in ("working", "queued", "building"):  # the app was closed meanwhile
                 self._interrupted(job)
+            self._in_frames(job)
             job["params"] = self._params(job["kind"], {}, job["params"])  # settings that did not exist when it was made
             self._jobs[job["id"]] = job
+
+    @staticmethod
+    def _in_frames(job: dict[str, Any]) -> None:
+        """Older digests hold the lengths of their fades in seconds."""
+        old = [job["params"].pop(key, None) for key in ("crossfade_seconds", "fade_out_seconds")]
+        if None not in old:
+            job["params"].update(digest.fades(Format.from_dict(job["format"]).rate, *old))
 
     @staticmethod
     def _interrupted(job: dict[str, Any]) -> None:
@@ -263,7 +272,7 @@ class Jobs:
             "project": project,
             "clip": clip.to_dict(),
             "clip_raw": clip.raw,
-            "params": self._params(kind, params),
+            "params": self._params(kind, params, digest.fades(fmt.rate) if kind == "digest" else None),
             "format": fmt.to_dict(),
             "start_tc": self._start_tc(start_tc, fmt),
             "name": "",
@@ -281,7 +290,7 @@ class Jobs:
         defaults = digest.DEFAULTS if kind == "digest" else sorting.DEFAULTS
         out = {**defaults, **(base or {})}
         limits = {
-            "seconds": (2, 3600), "cuts": (0, 60), "crossfade_seconds": (0, 5), "fade_out_seconds": (0, 10),
+            "seconds": (2, 3600), "cuts": (0, 60), "crossfade_frames": (0, 300), "fade_out_frames": (0, 600),
             "min_confidence": (0, 100), "handle_seconds": (0, 10), "min_drop_seconds": (0, 60),
         }  # fmt: skip
         for key, value in given.items():
@@ -451,7 +460,7 @@ class Jobs:
         moved = sorting.carry_over(self._lines(job), self._verdicts(job), lines)
         job["verdicts"] = {str(n): asdict(v) for n, v in moved.items()}
         job["cuts"] = [asdict(c) for c in digest.on_new_lines(self._cuts(job), lines)]
-        job.update({"candidates": [], "comparison": None, "undo": [], "redo": []})
+        job.update({"candidates": [], "outline": None, "comparison": None, "undo": [], "redo": []})
 
     def _chunks(self, lines: list[Line], clip: Clip, context: int) -> list[list[Line]]:
         """Consecutive lines that fit the model, leaving room for thinking and the answer."""
@@ -483,6 +492,52 @@ class Jobs:
 
     # -- digest ----------------------------------------------------------------------------------
 
+    async def _outline(self, job: dict[str, Any], lines: list[Line], clip: Clip, context: int, count: int) -> dict[str, Any] | None:
+        """Take in the whole programme first: a summary, and the parts a digest of it should have."""
+        room, used = max(500, min(WHOLE_TOKENS, int(context * 0.5))), 0
+        parts: list[list[str]] = [[]]
+        for line in lines:
+            if line.kind != "speech":
+                continue
+            row = f"{clock(line.start, clip)} {line.text}"
+            cost = estimate_tokens(row)
+            if parts[-1] and used + cost > room:
+                parts.append([])
+                used = 0
+            parts[-1].append(row)
+            used += cost
+        told, missing, steps = ["\n".join(part) for part in parts], 0, len(parts) + 1 if len(parts) > 1 else 1
+        if len(parts) > 1:
+            notes = []
+            for i, text in enumerate(told):
+                try:
+                    answer = await self._ask(job, "番組の全体を読んでいます", i, steps, prompts.DIGEST_NOTES, f"{self._header(job, clip, i, len(told))}\n\n{text}", prompts.DIGEST_NOTES_SCHEMA)
+                    note = str(answer.get("note") or "").strip()[:500] if isinstance(answer, dict) else ""
+                except LLMError as exc:
+                    if exc.code != "bad_answer":
+                        raise
+                    note = ""
+                if note:
+                    notes.append(f"範囲 {i + 1}: {note}")
+                else:
+                    missing += 1
+            told = notes
+        most = min(10, count)
+        least = max(2, most - 2)
+        outline = None
+        if told:
+            user = f"{self._header(job, clip, 0, 1)}\nダイジェストの長さ: {job['params']['seconds']:g}秒、カット数: {count} 前後、構成の部分の数: {least}〜{most}\n\n" + "\n".join(told)
+            try:
+                outline = digest.read_outline(await self._ask(job, "要約から構成を考えています", steps - 1, steps, prompts.DIGEST_OUTLINE, user, prompts.outline_schema(least, most)), most)
+            except LLMError as exc:
+                if exc.code != "bad_answer":
+                    raise
+        if not outline:
+            job["warnings"].append("番組全体の要約と構成を、モデルから読み取れませんでした。要約なしで、強い発言からカットを選んでいます。")
+        elif missing:
+            job["warnings"].append(f"番組の {len(parts)} 範囲のうち {missing} 範囲は、モデルの答えを読めず、要約に入っていません。")
+        return outline
+
     async def _propose_digest(self, job: dict[str, Any]) -> None:
         clip, lines, params = self._clip(job), self._lines(job), job["params"]
         model = await self.llm.current_model()
@@ -491,27 +546,44 @@ class Jobs:
         target = self._target(job)
         speech = [line for line in lines if line.kind == "speech"]
         found: list[digest.Candidate] = []
+        outline, story = None, ""
 
         if speech:
+            outline = await self._outline(job, lines, clip, context, count)
+            story = digest.outline_for_model(outline)
             chunks = self._chunks(lines, clip, context)
             wanted = max(3, min(10, -(-count * 4 // len(chunks))))
-            missing = 0
-            for i, chunk in enumerate(chunks):
-                text = "\n".join(line_for_model(line, clip) for line in chunk)
-                user = f"{self._header(job, clip, i, len(chunks))}\n最大 {wanted} か所を選ぶ。\n\n{text}"
-                try:
-                    answer = await self._ask(job, "使えそうな場所を探しています", i, len(chunks), prompts.DIGEST_SCAN, user, prompts.DIGEST_SCAN_SCHEMA)
-                except LLMError as exc:
-                    if exc.code != "bad_answer":
-                        raise
-                    missing += 1
-                    continue
-                found += digest.read_picks(answer, lines, chunk[0].n, chunk[-1].n, clip, len(found) + 1)
+            parts = len(outline["parts"]) if outline else 0
+
+            async def scan(label: str, order: str) -> int:
+                """Ask for places in every range. Returns how many answers could not be read."""
+                unread = 0
+                for i, chunk in enumerate(chunks):
+                    text = "\n".join(line_for_model(line, clip) for line in chunk)
+                    try:
+                        answer = await self._ask(job, label, i, len(chunks), prompts.DIGEST_SCAN, f"{self._header(job, clip, i, len(chunks))}\n{order}\n{story}\n{text}", prompts.DIGEST_SCAN_SCHEMA)
+                    except LLMError as exc:
+                        if exc.code != "bad_answer":
+                            raise
+                        unread += 1
+                        continue
+                    found.extend(digest.read_picks(answer, lines, chunk[0].n, chunk[-1].n, clip, len(found) + 1, parts))
+                return unread
+
+            missing = await scan("構成に合う場所を探しています" if story else "使えそうな場所を探しています", f"最大 {wanted} か所を選ぶ。")
+            lost = sorted(set(range(1, parts + 1)) - {p for c in found for p in c.told})
+            if lost and found:  # asked for all of them at once, a model forgets some
+                known = len(found)
+                await scan("足りない場面を探しています", f"構成案の {'、'.join(map(str, lost))} 番を伝えられる場所だけを、最大 {max(3, len(lost))} か所選ぶ。ほかの部分の場所は、もう見つかっている。")
+                found[known:] = [c for c in found[known:] if set(c.told) & set(lost)]
             if missing:
                 job["warnings"].append(f"{len(chunks)} 回のうち {missing} 回、モデルの答えを読めませんでした。その範囲からは候補を選んでいません。")
 
         sees = bool(params["use_vision"]) and self.llm.sees_pictures(model)
-        found += await self._picture_candidates(job, lines, clip, sees, 24 if speech else 40, len(found) + 1)
+        found = digest.without_overlaps(found)
+        found += await self._picture_candidates(job, lines, clip, sees, 24 if speech else 40, found, story)
+        for c in found:
+            c.shown = [p for p in c.shown if p <= len(outline["parts"])] if outline else []
         candidates = digest.without_overlaps(found)
         job["candidates"] = [asdict(c) for c in candidates]
         rated = [c for c in candidates if c.kind == "speech" or c.picture is not None]
@@ -520,47 +592,67 @@ class Jobs:
         if not rated:  # neither words nor pictures: something to begin with, and no more than that
             why = "画の評価を読み取れなかった" if sees else "話の内容も画も見ていない"
             job["warnings"].append(f"{why}ため、素材の全体から等間隔に取り出した、仮の案です。画を確かめて、差し替えてください。")
-            return self._keep_plan(job, digest.make_plan(digest.evenly(candidates, count), candidates, target, clip, lines))
+            return self._keep_plan(job, digest.make_plan(digest.evenly(candidates, count), candidates, target, clip, lines, count), outline)
         if not sees and params["use_vision"]:
             job["warnings"].append("画の良し悪しは評価していません（画像を読めるモデルではないため）。語りのないカットは、画を見て選んでください。")
 
         order, trouble = [], ""
-        best = sorted(rated, key=lambda c: -c.score)[: max(12, count * 4)]
+        best = digest.shortlist(rated, max(12, count * 4))
         heard = self._heard(job)
         while len(best) > 6 and sum(estimate_tokens(digest.candidate_for_model(c, clip, heard)) for c in best) > context * 0.45:
             best.pop()
         best.sort(key=lambda c: c.start)
         table = "\n".join(digest.candidate_for_model(c, clip, heard) for c in best)
-        user = f"{self._header(job, clip, 0, 1)}\n長さの合計: {params['seconds']:g}秒、カット数: {count} 前後\n"
+        user = f"{self._header(job, clip, 0, 1)}\n長さの合計: {params['seconds']:g}秒、カット数: {count} 前後\n{story}"
         if not heard:
             user += f"{prompts.COMPOSE_WITHOUT_WORDS}\n"
         user += f"\n{table}"
         try:
-            answer = await self._ask(job, "構成を考えています", 0, 1, prompts.DIGEST_COMPOSE, user, prompts.DIGEST_COMPOSE_SCHEMA)
+            answer = await self._ask(job, "カットを選んで並べています", 0, 1, prompts.DIGEST_COMPOSE, user, prompts.DIGEST_COMPOSE_SCHEMA)
             order = digest.read_order(answer, best)
         except LLMError as exc:  # the candidates are found, so there is a plan in any case
             trouble = "" if exc.code == "bad_answer" else f"（{exc}）"
         if not order:
             order = digest.simple_order(rated, count)
-            job["warnings"].append(f"モデルが構成を決められなかったため、強い候補を素材の順に並べました。順番を確認してください。{trouble}")
-        self._keep_plan(job, digest.make_plan(order, rated, target, clip, lines))
+            job["warnings"].append(f"モデルがカットの並びを決められなかったため、強い候補を素材の順に並べました。順番を確認してください。{trouble}")
+        self._keep_plan(job, digest.make_plan(order, rated, target, clip, lines, count), outline)
 
-    def _keep_plan(self, job: dict[str, Any], plan: tuple[list[digest.Cut], list[str]]) -> None:
+    def _keep_plan(self, job: dict[str, Any], plan: tuple[list[digest.Cut], list[str]], outline: dict[str, Any] | None) -> None:
         if job.get("cuts"):  # what was there may be hours of work by hand
             self._remember(job)
         job["cuts"] = [asdict(c) for c in plan[0]]
+        job["outline"] = outline
         job["warnings"] += plan[1]
+        held = {p for cut in plan[0] for p in cut.parts}
+        if lost := [f"「{part['tells']}」" for n, part in enumerate(outline["parts"], 1) if n not in held] if outline else []:
+            job["warnings"].append(f"構成のうち{'、'.join(lost)}は、合う場面が見つからないか、長さに収まらないため、カットがありません。必要なら、文字起こしから選んで加えてください。")
 
     def _header(self, job: dict[str, Any], clip: Clip, part: int, parts: int) -> str:
         return prompts.material_header(clip.name, length_words(clip.frames, clip.rate), part + 1, parts, job["params"]["brief"])
 
-    async def _picture_candidates(self, job: dict[str, Any], lines: list[Line], clip: Clip, sees: bool, limit: int, number: int) -> list[digest.Candidate]:
-        """Moments without speech. Rated when the model can see, otherwise offered unrated."""
-        quiet = [line for line in lines if line.kind == "silence" and line.end - line.start >= 2 * float(clip.rate.exact)]
-        quiet = longest_silences(quiet, limit, clip)
+    async def _picture_candidates(self, job: dict[str, Any], lines: list[Line], clip: Clip, sees: bool, limit: int, spoken: list[digest.Candidate], story: str) -> list[digest.Candidate]:
+        """Moments without speech. Rated when the model can see, otherwise offered unrated.
+
+        With an outline, the model looks first around the places that speak of its parts, and also at
+        what is on screen during those words: `spoken` learns what it shows.
+        """
+        rate = float(clip.rate.exact)
+        silent = [line for line in lines if line.kind == "silence"]
+        quiet = digest.quiet_near(spoken, [line for line in silent if line.end - line.start >= 1.2 * rate], limit * 2 // 3, clip) if sees else []
+        rest = [line for line in silent if line.end - line.start >= 2 * rate and line not in quiet]
+        quiet = sorted(quiet + longest_silences(rest, limit - len(quiet), clip), key=lambda line: line.start)
         middles = {line.n: (line.start + line.end) // 2 for line in quiet}
-        seen = await self._look(job, clip, [(line.n, middles[line.n]) for line in quiet], "画を見ています") if sees else {}
-        out = []
+        seen: dict[int, list[dict[str, Any]]] = {}
+        if sees:
+            wanted = [(line.n, middles[line.n]) for line in quiet]
+            words = {line.n: line for c in sorted((c for c in spoken if c.told), key=lambda c: -c.score)[:12] for line in [lines[(c.line_from + c.line_to) // 2 - 1]]}
+            held = {c.n: next((n for n in words if c.line_from <= n <= c.line_to), 0) for c in spoken}
+            wanted += [(n, (line.start + line.end) // 2) for n, line in words.items() if n not in middles]
+            seen = await self._look(job, clip, sorted(wanted, key=lambda w: w[1]), "画を見ています", story, lines)
+            for c in spoken:
+                for view in seen.get(held[c.n], []):
+                    c.what, c.picture, c.shown = view["what"], view["picture"], view.get("parts", []) if view["picture"] else []
+        number, out = len(spoken) + 1, []
         for line in quiet:
             if line.n not in seen:
                 out.append(digest.picture_candidate(number + len(out), line, middles[line.n], clip, score=2, reason="画は未評価"))
@@ -568,19 +660,22 @@ class Jobs:
                 if view["picture"] < 1:
                     continue
                 c = digest.picture_candidate(number + len(out), line, middles[line.n], clip, score=min(5, 1 + view["picture"] + (view["picture"] == 3)), reason=view["what"])
-                c.picture, c.text_strength, c.what = view["picture"], view["text"], view["what"]
+                c.picture, c.text_strength, c.what, c.shown = view["picture"], view["text"], view["what"], view.get("parts", [])
                 if view["text"] >= 2:
                     c.score = max(1, c.score - 1)  # eye-catching captions must not win by themselves
                 out.append(c)
         return out
 
-    async def _look(self, job: dict[str, Any], clip: Clip, wanted: list[tuple[int, int]], label: str) -> dict[int, list[dict[str, Any]]]:
+    async def _look(self, job: dict[str, Any], clip: Clip, wanted: list[tuple[int, int]], label: str, story: str = "", lines: list[Line] | None = None) -> dict[int, list[dict[str, Any]]]:
         """Let a vision model rate frames: (key, frame) pairs in, views by key out.
+
+        With the outline of a digest (`story`, and then the lines), it also says which parts a picture shows.
 
         Trouble with the pictures never costs what the words have shown: it ends in a warning.
         """
         out: dict[int, list[dict[str, Any]]] = {}
         unread = 0
+        system, schema = (prompts.PICTURES + prompts.PICTURES_FOR_PARTS, prompts.PICTURES_FOR_PARTS_SCHEMA) if story else (prompts.PICTURES, prompts.PICTURES_SCHEMA)
         groups = [wanted[i : i + PICTURES_PER_QUESTION] for i in range(0, len(wanted), PICTURES_PER_QUESTION)]
         for g, group in enumerate(groups):
             self._step(job, label, g, len(groups), "Extracting stills")
@@ -590,15 +685,15 @@ class Jobs:
                 job["warnings"].append(f"画の確認を {g} / {len(groups)} 回で終えました。{exc}")
                 break
             words = "" if self._heard(job) else prompts.PICTURES_WITHOUT_WORDS
-            parts: list[dict[str, Any]] = [{"type": "text", "text": f"静止画 {len(group)} 枚です。番号ごとに評価してください。{words}"}]
+            parts: list[dict[str, Any]] = [{"type": "text", "text": f"静止画 {len(group)} 枚です。番号ごとに評価してください。{words}" + (f"\n\n{story}" if story else "")}]
             for i, (_, frame) in enumerate(group, 1):
                 if frame in frames:
-                    parts.append({"type": "text", "text": f"番号 {i}"})
+                    parts.append({"type": "text", "text": f"番号 {i}" + (words_around(lines or [], frame) if story else "")})
                     parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{frames[frame]}"}})
             if len(parts) == 1:
                 continue
             try:
-                answer = await self._ask(job, label, g, len(groups), prompts.PICTURES, parts, prompts.PICTURES_SCHEMA)
+                answer = await self._ask(job, label, g, len(groups), system, parts, schema)
             except LLMError as exc:
                 if exc.code != "bad_answer":
                     job["warnings"].append(f"画の確認を {g} / {len(groups)} 回で終えました。{exc}")
@@ -628,7 +723,7 @@ class Jobs:
     @staticmethod
     def _now(job: dict[str, Any], lines: list[str] | None) -> dict[str, Any]:
         if lines is None:
-            return {"cuts": job.get("cuts") or []}
+            return {"cuts": job.get("cuts") or [], "outline": job.get("outline")}
         verdicts = job.get("verdicts") or {}
         return {"verdicts": {n: verdicts[n] for n in lines if n in verdicts}}
 
@@ -641,6 +736,7 @@ class Jobs:
         job.setdefault(target, []).append(self._now(job, list(saved["verdicts"]) if "verdicts" in saved else None))
         if "cuts" in saved:
             job["cuts"] = saved["cuts"]
+            job["outline"] = saved.get("outline", job.get("outline"))  # the summary these cuts were chosen from
         else:
             job["verdicts"].update(saved["verdicts"])
             job["comparison"] = None
@@ -790,7 +886,7 @@ class Jobs:
     def _build_input(self, job: dict[str, Any], scope: str) -> tuple[list[Any], builder.Options]:
         params, clip = job["params"], self._clip(job)
         if job["kind"] == "digest":
-            options = builder.Options(job["name"], job["start_tc"], params["audio"], params["crossfade_seconds"], params["fade_out_seconds"])
+            options = builder.Options(job["name"], job["start_tc"], params["audio"], params["crossfade_frames"], params["fade_out_frames"])
             return list(self._cuts(job)), options
         colors = {"keep": "Teal", "check": "Yellow", "drop": "Brown"}
         markers = {"check": "Yellow", "drop": "Red"}
@@ -945,6 +1041,8 @@ def _read_pictures(answer: Any, count: int) -> dict[int, dict[str, Any]]:
     for row in rows if isinstance(rows, list) else []:
         try:
             view = {"picture": max(0, min(3, int(row["picture"]))), "text": max(0, min(3, int(row["text"]))), "what": str(row.get("what") or "")[:40]}
+            if isinstance(row.get("parts"), list):
+                view["parts"] = [p for p in dict.fromkeys(row["parts"]) if isinstance(p, int) and p > 0][:2]  # one that shows everything shows nothing
             found.append((int(row["n"]), view))
         except (KeyError, TypeError, ValueError, AttributeError):
             continue

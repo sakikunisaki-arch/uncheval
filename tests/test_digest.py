@@ -1,7 +1,7 @@
 import random
 import unittest
 
-from uncheval.digest import default_cut_count, fit, make_plan, new_cut, picture_candidate, read_order, read_picks, simple_order, speech_candidate, target_frames, update_cuts, without_overlaps
+from uncheval.digest import cover, default_cut_count, fit, holders, make_plan, new_cut, outline_for_model, picture_candidate, read_order, read_outline, read_picks, quiet_near, shortlist, simple_order, speech_candidate, target_frames, update_cuts, without_overlaps
 from uncheval.timecode import Format, Rate
 from uncheval.transcript import Line
 
@@ -36,6 +36,85 @@ class PicksTest(unittest.TestCase):
         lines, c = material()
         a, b = speech_candidate(1, lines, 1, 3, "話題", 2, "", c), speech_candidate(2, lines, 2, 2, "話題", 5, "", c)
         self.assertEqual([x.score for x in without_overlaps([a, b])], [5])
+
+    def test_an_outline_needs_a_summary_and_parts(self):
+        parts = [{"role": "変な役", "tells": " 島の灯台 "}, {"role": "締め"}, "junk", {"role": "締め", "tells": "余韻"}, {"role": "締め", "tells": "多すぎる"}]
+        found = read_outline({"summary": "話", "theme": "主題", "parts": parts}, 2)
+        self.assertEqual(found["parts"], [{"role": "話題", "tells": "島の灯台", "shows": ""}, {"role": "締め", "tells": "多すぎる", "shows": ""}], "the ending stays")
+        self.assertIn("2. 締め: 多すぎる", outline_for_model(found))
+        for bad in (None, [], "話", {"summary": "話"}, {"summary": "", "parts": parts}, {"summary": "話", "parts": "x"}):
+            self.assertIsNone(read_outline(bad, 5), bad)
+        self.assertEqual(outline_for_model(None), "")
+
+    def test_parts_that_do_not_exist_are_not_kept(self):
+        lines, c = material()
+        answer = {"picks": [{"from": n, "to": n, "score": 3, "reason": "", "part": part} for n, part in ((1, 2), (2, 3), (3, -1))]}
+        self.assertEqual([p.told for p in read_picks(answer, lines, 1, 10, c, 1, 2)], [[2], [], []])
+
+    def test_no_part_of_the_outline_is_lost_to_stronger_words(self):
+        lines, c = material()
+        pool = [speech_candidate(n, lines, n, n, "話題", 5, "", c) for n in (1, 2, 3, 4, 5, 6)]
+        weak = speech_candidate(8, lines, 8, 8, "締め", 1, "", c)
+        weak.told = [2]
+        pool[0].told, pool[1].told, pool[2].told = [1], [1], [1]
+        self.assertEqual([x.n for x in shortlist([*pool, weak], 5)], [1, 2, 8, 3, 4])
+
+    def test_every_scene_of_the_summary_gets_a_part(self):
+        """The summary promised a slow motion shot, and no part of the outline asked for it."""
+        def outline(most, *scenes, numbers=(0, 1, 0, 0)):
+            parts = [{"role": "話題", "tells": f"話{n}", "shows": f"画{n}", "scene": scene} for n, scene in enumerate(numbers, 1)]
+            return [p["tells"] for p in read_outline({"summary": "話", "theme": "", "scenes": list(scenes), "parts": parts}, most)["parts"]]
+
+        self.assertEqual(outline(7, "走る馬", "スローの馬"), ["話1", "話2", "話3", "スローの馬", "話4"])
+        self.assertEqual(outline(4, "走る馬", "スローの馬"), ["話1", "話2", "スローの馬", "話4"], "in place of one without a scene")
+        self.assertEqual(outline(4, "a", "b", "c", "d", numbers=(0, 1, 2, 0)), ["話1", "話2", "話3", "話4"], "there is no room left")
+        self.assertEqual(outline(7, "話2", "画3", "", numbers=(0, 0, 0, 0)), ["話1", "話2", "話3", "話4"], "it has a part already")
+        self.assertIn("（画: 画1）", outline_for_model(read_outline({"summary": "話", "parts": [{"tells": "話1", "shows": "画1"}]}, 3)))
+
+    def test_every_part_of_the_outline_gets_a_cut(self):
+        lines, c = material()
+        pool = [speech_candidate(i, lines, n, n, "話題", score, "", c) for i, (n, score) in enumerate(((1, 5), (3, 5), (9, 5), (12, 2), (20, 5)), 1)]
+        opening, one, two, scene, closing = pool
+        opening.told, scene.told, closing.told = [1], [2], [3]
+        fitting = holders(pool, c)
+        self.assertEqual(cover([opening, one, closing], pool, fitting, 7), [opening, scene, one, closing])
+        self.assertEqual(cover([opening, one, closing], pool, fitting, 3), [opening, scene, closing], "in place of one that no part needs")
+        self.assertEqual(cover([one, two], pool, {}, 1), [one, two], "without an outline the order is that of the model")
+        cuts, _ = make_plan([opening, one, two, closing], pool, sum(x.end - x.start for x in (opening, scene, closing)) + 40, c, lines, 4)
+        self.assertEqual({p for cut in cuts for p in cut.parts}, {1, 2, 3}, "what is too much is not what the outline needs")
+
+    def test_a_picture_belongs_to_the_words_beside_it(self):
+        """Horses are everywhere in a programme about horses. The slow motion is where it is spoken of."""
+        lines, c = material(80)
+        words = speech_candidate(1, lines, 40, 40, "話題", 3, "", c)
+        words.told = [2]
+        beside, elsewhere = picture_candidate(2, lines[41], lines[41].start + 9, c, score=2, reason=""), picture_candidate(3, lines[6], lines[6].start + 9, c, score=5, reason="")
+        beside.shown = elsewhere.shown = [2]
+        self.assertEqual(set(holders([words, beside, elsewhere], c)[2]), {2})
+        self.assertEqual(set(holders([words, elsewhere], c)[2]), {1, 3}, "nothing is shown at that place")
+        words.shown = [2]
+        fitting = holders([words, beside, elsewhere], c)[2]
+        self.assertEqual(max(fitting, key=fitting.get), 1, "words and picture together are the best")
+        words.shown = []
+        self.assertEqual([x.n for x in quiet_near([words], [x for x in lines if x.kind == "silence"], 9, c)], [42], "not those further away")
+
+    def test_a_shorter_cut_before_a_part_is_lost(self):
+        lines, c = material()
+        long = sorted((speech_candidate(n, lines, n, n, "話題", 4, "", c) for n in range(1, 30) if n % 7), key=lambda x: x.start - x.end)[:4]
+        for n, x in enumerate(long, 1):
+            x.n, x.told, x.shown = n, [n], [n]
+        short = picture_candidate(5, lines[long[1].line_from], lines[long[1].line_from].start, c, score=2, reason="")
+        short.shown = [2]
+        target = sum(x.end - x.start for x in long) - 30
+        cuts, notes = make_plan(long, [*long, short], target, c, lines, 4)
+        self.assertEqual({p for cut in cuts for p in cut.parts}, {1, 2, 3, 4})
+        self.assertEqual([cut.kind for cut in cuts].count("picture"), 1, notes)
+
+    def test_overlapping_candidates_tell_what_both_told(self):
+        lines, c = material()
+        a, b = speech_candidate(1, lines, 1, 3, "話題", 5, "", c), speech_candidate(2, lines, 2, 2, "話題", 3, "", c)
+        a.told, b.told = [1], [2]
+        self.assertEqual([x.told for x in without_overlaps([a, b])], [[1, 2]])
 
     def test_unknown_or_repeated_numbers_in_the_order(self):
         lines, c = material()
