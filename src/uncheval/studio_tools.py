@@ -75,7 +75,7 @@ TOOLS: dict[str, ToolInfo] = {
         ),
         _tool(
             "studio_check_timeline",
-            "タイムラインの設定と、並んでいるクリップ（item_id、名前、始まりと終わりのタイムコード）を返す。",
+            "タイムラインの設定、クリップ（item_id、名前、開始・終了タイムコード）、トランジション数を返す。",
             {
                 "name": {"type": "string", "description": "タイムライン名。省略すると、開いているもの"},
                 "from_tc": {"type": "string", "description": "この位置より後ろのクリップだけを返す。続きがあるときは note で知らせる"},
@@ -207,7 +207,7 @@ class StudioTools:
                 start = clip.offset(row.get("start_tc") or "")
                 end = clip.offset(row.get("end_tc") or "")
                 if not 0 <= start < end <= clip.frames:
-                    raise ValueError(tr("{0} 番目のカットが素材の範囲（{1}〜{2}）を外れています。", n, clip.tc(0), clip.tc(clip.frames)))
+                    raise ValueError(tr("{0} 番目のカットが素材の範囲（{1}〜{2}）を外れています。", n, clip.tc(0), clip.tc(clip.frames)) + tr("素材の開始タイムコードが、読み込み時に変わっていないか確認してください。"))
                 cuts.append(digest.Cut(f"c{n}", "picture", "", "", "", 0, 0, start, end, start, end, start, end, locked=True))
                 continue
             first = int(row.get("from_line") or 0)
@@ -271,6 +271,8 @@ class StudioTools:
         since = read_tc(given, fmt.rate, fmt.drop) * unit if given else -1
         subtitles = sum(len(track["rows"]) for name, track in raw["items"].items() if name.startswith("subtitle"))
         listed_tracks = {name: track["rows"] for name, track in raw["items"].items() if not name.startswith("subtitle")}
+        # Not listed as clips, so they are counted: otherwise a model says that there are none. Unknown when only a part was read.
+        transitions = None if raw["truncated"] else {name: sum(r["type"] == "transition" for r in items) for name, items in listed_tracks.items()}
         # In the order of time over all tracks, so that a part that is cut off is a part of the time.
         rows = sorted(
             ((name, r) for name, items in listed_tracks.items() for r in items if r["type"] != "transition" and r["end"] > since),
@@ -280,7 +282,7 @@ class StudioTools:
             (name, {"item_id": r["id"], "name": r["name"], "start_tc": place(r["start"]), "end_tc": place(r["end"]), **({} if r.get("enabled", True) else {"enabled": False})})
             for name, r in rows
         ]
-        shown = _fitting([row for _, row in listed], room)
+        shown = _fitting([row for _, row in listed], room - estimate_tokens(transitions))
         tracks: dict[str, list[dict[str, Any]]] = {name: [] for name in listed_tracks}
         for name, row in listed[:shown]:
             tracks[name].append(row)
@@ -299,7 +301,7 @@ class StudioTools:
             notes.append(tr("クリップが多く、Resolve から読み取れたのは途中までです。"))
         return ToolResult(
             True,
-            {"name": raw["name"], "timeline_id": raw["id"], "format": fmt.label if fmt else None, "length": raw.get("length"), "tracks": tracks, "note": " ".join(notes)},
+            {"name": raw["name"], "timeline_id": raw["id"], "format": fmt.label if fmt else None, "length": raw.get("length"), "transitions": transitions, "tracks": tracks, "note": " ".join(notes)},
         )
 
 

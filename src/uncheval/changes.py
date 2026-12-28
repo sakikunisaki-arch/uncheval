@@ -599,8 +599,10 @@ def _source_range(args: dict[str, Any], board: Board, out: Forecast, known: list
             last = clip.offset(args["source_end_tc"])
         last = clip.frames if last is None else last
         if not 0 <= first < last <= clip.frames:
+            by_tc = args.get("source_start_tc") or args.get("source_end_tc")  # frames count from the start of the clip, whatever its timecode
+            hint = tr("素材の開始タイムコードが、読み込み時に変わっていないか確認してください。") if by_tc else ""
             out.refusal = (
-                tr("「{0}」の範囲を外れています。この素材は {1} – {2}、コマ番号では 0〜{3} です（終わりのコマは含みません）。何も実行していません。", clip.name, clip.tc(0), clip.tc(clip.frames), clip.frames)
+                tr("「{0}」の範囲を外れています。この素材は {1} – {2}、コマ番号では 0〜{3} です（終わりのコマは含みません）。{4}何も実行していません。", clip.name, clip.tc(0), clip.tc(clip.frames), clip.frames, hint)
             )
             return []
         if given or (clip.marked and len(known) == 1):  # several clips can only share one range, so there Resolve goes by the points

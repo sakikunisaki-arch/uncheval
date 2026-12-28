@@ -7,6 +7,7 @@ from unittest import mock
 from uncheval import resolve_scripts as scripts
 from uncheval.agent import ChatError
 from uncheval.config import AppConfig
+from uncheval.i18n import set_language
 from uncheval.llm import message_tokens
 from uncheval.mcp_bridge import ToolResult
 from uncheval.timecode import day_frames, tc_to_frames
@@ -504,7 +505,21 @@ class StudioToolsTest(AgentCase):
             result = await self.agent.studio.call("studio_build_timeline", {"clip_id": clip.id, "name": "新", "cuts": [{"start_tc": start, "end_tc": end}]})
             self.assertFalse(result.ok, (start, end))
             self.assertIn(expected, result.error)
+            self.assertEqual("読み込み時に変わっていないか" in result.error, expected == "素材の範囲", result.error)
         self.assertEqual(len(self.resolve.open.timelines), 1)
+
+    async def test_a_cut_outside_of_the_clip_tells_what_to_check(self):
+        """With a start of 00:00:00:00 set on import, none of the times that people know fit."""
+        self.studio()
+        self.recorded("シネマ_24p.mov", "00:00:00:00")
+        clip = await self.clip("シネマ_24p.mov")
+        asked = {"clip_id": clip.id, "name": "新", "cuts": [{"start_tc": "23:59:52:00", "end_tc": "23:59:55:00"}]}
+        for language, expected in (
+            ("ja", "を外れています。素材の開始タイムコードが、読み込み時に変わっていないか確認してください。"),
+            ("en", "). Check that the clip's start timecode was not changed on import."),
+        ):
+            set_language(language)
+            self.assertIn(expected, (await self.agent.studio.call("studio_build_timeline", asked)).error)
 
     async def test_a_clip_of_a_day_is_cut_by_line_only(self):
         self.studio()
@@ -553,6 +568,34 @@ class StudioToolsTest(AgentCase):
         self.assertEqual(len(looked.images), 2)
         checked = await self.agent.studio.call("studio_check_timeline", {"name": "本編_納品版"})
         self.assertEqual(len(checked.data["tracks"]["video1"]), 3)
+
+    async def test_crossfades_of_the_sound_are_told(self):
+        """A model that saw only the clips said that there were no crossfades."""
+        self.studio()
+        clip = await self.clip()
+        cuts = [{"start_tc": clip.tc(n * 60), "end_tc": clip.tc(n * 60 + 40)} for n in range(3)]
+        for language, expected in (("ja", "音のクロスフェード: 2 か所"), ("en", "Audio crossfades: 2")):
+            set_language(language)
+            built = await self.agent.studio.call("studio_build_timeline", {"clip_id": clip.id, "name": language, "cuts": cuts})
+            self.assertIn(expected, built.data["checks"])
+            checked = await self.agent.studio.call("studio_check_timeline", {"name": language})
+            self.assertEqual(checked.data["transitions"], {"video1": 0, "audio1": 2})
+            self.assertEqual({name: len(rows) for name, rows in checked.data["tracks"].items()}, {"video1": 3, "audio1": 3}, "clips only, as before")
+        end = checked.data["tracks"]["video1"][-1]["start_tc"]
+        later = await self.agent.studio.call("studio_check_timeline", {"name": "en", "from_tc": end})
+        self.assertEqual(later.data["transitions"], {"video1": 0, "audio1": 2}, "of the whole timeline, wherever the reading starts")
+
+    async def test_transitions_are_not_counted_from_a_part(self):
+        self.studio()
+        read = self.api.timeline_items
+
+        async def a_part(*args, **more):
+            return {**await read(*args, **more), "truncated": True}
+
+        self.api.timeline_items = a_part
+        checked = await self.agent.studio.call("studio_check_timeline", {})
+        self.assertIsNone(checked.data["transitions"])
+        self.assertIn("途中まで", checked.data["note"])
 
     async def test_a_clip_without_a_transcript_is_chosen_by_its_pictures(self):
         self.studio()

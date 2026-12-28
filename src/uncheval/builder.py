@@ -468,7 +468,7 @@ def _sound_checks(sound: dict[str, Any], tracks: list[str], merge: bool, options
     if merge:
         out.append(_check(tr("ステレオ化"), tr("全カット"), tr("全カット") if sound.get("merged") else tr("一部できていません"), bool(sound.get("merged"))))
     if tracks and sound.get("joins"):
-        out.append(_check(tr("クロスフェード"), tr("{0} か所", sound['joins']), tr("{0} か所", sound['crossfades']), sound["joins"] == sound["crossfades"]))
+        out.append(_check(tr("音のクロスフェード"), tr("{0} か所", sound['joins']), tr("{0} か所", sound['crossfades']), sound["joins"] == sound["crossfades"]))
     if tracks and options.fade_out_frames > 0:
         out.append(_check(tr("末尾のフェードアウト"), tr("あり"), tr("あり") if sound.get("fade_out") else tr("なし##no"), bool(sound.get("fade_out"))))
     return out

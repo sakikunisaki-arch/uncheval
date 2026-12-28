@@ -438,6 +438,23 @@ class ForecastTest(ForecastCase):
         ):
             self.assertIn(reason, (await self.foresee("edit_add_clips", **{"clips": [PROGRAMME], **wrong})).refusal, wrong)
 
+    async def test_material_outside_of_its_range_tells_what_to_check(self):
+        """A start timecode changed on import moves what a timecode means, but not what a frame number means."""
+        self.studio()
+        broadcast_timeline(self.resolve)
+        material = await self.api.find_clips(await self.api.project_id(), [PROGRAMME])
+        board = await self.board()
+        by_tc, by_frame = {"source_start_tc": "05:00:00;00"}, {"source_start_frame": 7200, "source_end_frame": 7300}
+        for language, hint, end in (
+            ("ja", "素材の開始タイムコードが、読み込み時に変わっていないか確認してください。", "何も実行していません。"),
+            ("en", " Check that the clip's start timecode was not changed on import.", " Nothing was changed."),
+        ):
+            set_language(language)
+            told = [foresee("edit_add_clips", {"clips": [PROGRAMME], **part}, board, material).refusal for part in (by_tc, by_frame)]
+            self.assertTrue(told[0].endswith(hint + end), told[0])
+            self.assertTrue(told[1].endswith(end), told[1])
+            self.assertNotIn(hint.strip(), told[1])
+
     async def test_the_times_of_the_transcript_place_the_same_frames(self):
         """Also for a clip that begins at 00:59:45;00: the start counts once, and no pause is added."""
         self.studio()
