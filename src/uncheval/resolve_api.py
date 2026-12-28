@@ -21,7 +21,7 @@ from xml.sax.saxutils import escape
 from . import resolve_scripts as scripts
 from .i18n import tr
 from .mcp_bridge import MCPConnection, ScriptFailure
-from .timecode import STANDARD_RATES, Format, Rate, frames_to_tc, parse_resolution, tc_to_frames
+from .timecode import STANDARD_RATES, Format, Rate, day_frames, frames_to_tc, parse_resolution, read_tc, tc_to_frames
 
 log = logging.getLogger(__name__)
 
@@ -152,6 +152,21 @@ class Clip:
     def tc(self, frame: int) -> str:
         """Source timecode of a frame offset from the clip start."""
         return frames_to_tc(self.start_frame + frame, self.rate, self.drop)
+
+    def offset(self, tc: Any) -> int:
+        """The way back from `tc`: a source timecode as a frame offset from the clip start, also when midnight lies in between.
+
+        What lies outside of the clip gives more than `frames`, never less than zero. Raises ValueError for
+        what is not a time of day, and for clips of a day or longer, where one timecode means several frames.
+        The messages have no full stop at the end: some callers go on after them.
+        """
+        day = day_frames(self.rate, self.drop)
+        if self.frames >= day:
+            raise ValueError(tr("「{0}」は24時間以上あり、同じタイムコードの位置が複数あるため、タイムコードでは指定できません。行番号（studio_build_timeline の from_line と to_line）か、コマ番号（edit_add_clips の source_start_frame と source_end_frame）で指定してください", self.name))
+        frame = read_tc(tc, self.rate, self.drop)
+        if str(tc).strip().startswith("-") or frame >= day:  # "-00:00:00:00" is zero as a number
+            raise ValueError(tr("素材のタイムコードは、00:00:00:00 以上、24:00:00:00 未満で指定してください（指定: {0}）", tc))
+        return (frame - self.start_frame) % day
 
     def to_dict(self) -> dict[str, Any]:
         return {

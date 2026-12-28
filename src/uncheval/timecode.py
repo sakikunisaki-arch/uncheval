@@ -93,6 +93,11 @@ class Rate:
         return min((Rate.parse(r) for r in STANDARD_RATES), key=lambda r: abs(float(r) - float(self)))
 
 
+def day_frames(rate: Rate, drop: bool = False) -> int:
+    """How many frames a timecode counts before it starts again at zero."""
+    return 86400 * rate.nominal - (rate.dropped_per_minute * 1296 if drop else 0)
+
+
 def frames_to_tc(frame: int, rate: Rate, drop: bool = False) -> str:
     """Frame number to timecode. Drop-frame uses ';' before the frames, as Resolve does.
 
@@ -100,7 +105,7 @@ def frames_to_tc(frame: int, rate: Rate, drop: bool = False) -> str:
     """
     sign = "-" if frame < 0 else ""
     drop = drop and rate.supports_drop
-    frame = abs(int(frame)) % (86400 * rate.nominal - (rate.dropped_per_minute * 1296 if drop else 0))
+    frame = abs(int(frame)) % day_frames(rate, drop)
     if drop:
         d = rate.dropped_per_minute
         per_minute = rate.nominal * 60 - d

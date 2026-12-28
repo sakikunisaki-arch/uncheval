@@ -597,6 +597,8 @@ ENGLISH: dict[str, str] = {
     "Resolve の処理が時間内に終わりませんでした。": "Resolve did not finish in time.",
     "Resolve の処理でエラーが起きました: {0}": "An error occurred in Resolve: {0}",
     "Resolve の処理でエラーが起きました。": "An error occurred in Resolve.",
+    "「{0}」は24時間以上あり、同じタイムコードの位置が複数あるため、タイムコードでは指定できません。行番号（studio_build_timeline の from_line と to_line）か、コマ番号（edit_add_clips の source_start_frame と source_end_frame）で指定してください": "\"{0}\" is 24 hours or longer, so the same timecode stands for more than one position and cannot be used. Give line numbers (from_line and to_line of studio_build_timeline) or frame numbers (source_start_frame and source_end_frame of edit_add_clips)",
+    "素材のタイムコードは、00:00:00:00 以上、24:00:00:00 未満で指定してください（指定: {0}）": "Timecodes of the source must be at least 00:00:00:00 and below 24:00:00:00 (given: {0})",
     # security.py
     "アプリのウィンドウ以外からは使えません。": "This can only be used from the window of the app.",
     "Host が正しくありません。": "The Host is not valid.",

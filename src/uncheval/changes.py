@@ -214,7 +214,7 @@ def foresee(name: str, args: dict[str, Any], board: Board, material: list[Clip |
     out = Forecast(without_added(name, args))
     try:
         _READERS[name](args, board, out, material)
-    except ValueError as exc:  # a timecode that does not exist at this rate
+    except ValueError as exc:  # a timecode that does not exist at this rate, or that this clip cannot be asked for
         out.refusal = tr("{0}。何も実行していません。", exc)
     out.hit = [key for key in dict.fromkeys(out.hit) if key not in out.along]
     if not out.refusal and name in ("edit_move_clip", "edit_trim_clip", "edit_delete_clips"):
@@ -594,9 +594,9 @@ def _source_range(args: dict[str, Any], board: Board, out: Forecast, known: list
             first, last = next(iter(used.values()))
             part = tr("全体 ") if (first, last) == (0, clip.frames) else tr("イン点からアウト点まで ")
         if args.get("source_start_tc"):
-            first = read_tc(args["source_start_tc"], clip.rate, clip.drop) - clip.start_frame
+            first = clip.offset(args["source_start_tc"])
         if args.get("source_end_tc"):
-            last = read_tc(args["source_end_tc"], clip.rate, clip.drop) - clip.start_frame
+            last = clip.offset(args["source_end_tc"])
         last = clip.frames if last is None else last
         if not 0 <= first < last <= clip.frames:
             out.refusal = (

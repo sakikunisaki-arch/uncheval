@@ -7,10 +7,11 @@ import re
 from uncheval import changes
 from uncheval.changes import Board, foresee
 from uncheval.config import AppConfig
+from uncheval.i18n import set_language
 from uncheval.mcp_bridge import ToolResult
 from uncheval.resolve_api import Clip as ResolveClip
 from uncheval.resolve_api import format_of_timeline
-from uncheval.timecode import Format, frames_to_tc
+from uncheval.timecode import Format, day_frames, frames_to_tc
 
 from .fakes.fake_resolve import Clip, Item, Sound
 from .helpers import INTERVIEW, PROGRAMME, broadcast_timeline
@@ -449,6 +450,52 @@ class ForecastTest(ForecastCase):
             _, first, last, *_ = row.split("|")
             told = await self.foresee("edit_add_clips", clips=[PROGRAMME], position_tc=end, source_start_tc=first, source_end_tc=last)
             self.assertEqual((told.refusal, told.send["source_start_frame"], told.send["source_end_frame"]), ("", line.start, line.end), row)
+
+    async def test_material_over_midnight_by_timecode(self):
+        """10 seconds before midnight are 300 frames at 29.97 DF, and 600 at 59.94 DF."""
+        for name, second in ((PROGRAMME, 30), ("ドローン_5994p.mov", 60)):
+            self.studio()
+            self.recorded(name, "23:59:50;00")
+            broadcast_timeline(self.resolve)
+            for start, end, seconds in (("23:59:52;00", "23:59:55;00", (2, 5)), ("23:59:58;00", "00:00:02;00", (8, 12)), ("00:00:05;00", "00:00:10;00", (15, 20))):
+                with self.subTest(clip=name, start=start):
+                    told = await self.foresee("edit_add_clips", clips=[name], media_type="video", source_start_tc=start, source_end_tc=end)
+                    self.assertEqual(told.refusal, "")
+                    self.assertEqual((told.send["source_start_frame"], told.send["source_end_frame"]), (seconds[0] * second, seconds[1] * second))
+                    self.assertTrue(told.rows["range"][1].startswith(f"{start} – {end}"), told.rows["range"])
+
+    async def test_material_up_to_its_end_at_midnight(self):
+        self.studio()
+        source = self.source(PROGRAMME)
+        first = day_frames(source.rate, True) - source.frames
+        self.recorded(PROGRAMME, frames_to_tc(first, source.rate, True))
+        broadcast_timeline(self.resolve)
+        part = {"clips": [PROGRAMME], "source_start_tc": "23:59:58;00"}
+        told = await self.foresee("edit_add_clips", **part, source_end_tc="00:00:00;00")
+        self.assertEqual(told.refusal, "")
+        self.assertEqual((told.send["source_start_frame"], told.send["source_end_frame"]), (source.frames - 60, source.frames))
+        self.assertIn("範囲を外れて", (await self.foresee("edit_add_clips", **part, source_end_tc="00:00:00;01")).refusal)
+        for wrong in ("24:00:00;00", "-00:00:00;00", "-00:00:01;00"):
+            refusal = (await self.foresee("edit_add_clips", **part, source_end_tc=wrong)).refusal
+            self.assertIn("24:00:00:00 未満", refusal, wrong)
+            self.assertNotIn("。。", refusal)
+
+    async def test_material_of_a_day_is_placed_by_frame_only(self):
+        self.studio()
+        source = self.source(PROGRAMME)
+        self.recorded(PROGRAMME, source.start_tc, day_frames(source.rate, True))
+        broadcast_timeline(self.resolve)
+        by_tc = {"clips": [PROGRAMME], "source_start_tc": "01:00:00;00", "source_end_tc": "01:00:02;00"}
+        refusal = (await self.foresee("edit_add_clips", **by_tc)).refusal
+        self.assertRegex(refusal, "24時間以上.*行番号.*コマ番号")
+        self.assertTrue(refusal.endswith("指定してください。何も実行していません。"), refusal)
+        told = await self.foresee("edit_add_clips", clips=[PROGRAMME], source_start_frame=450, source_end_frame=510)
+        self.assertEqual((told.refusal, told.send["source_start_frame"], told.send["source_end_frame"]), ("", 450, 510))
+        material = await self.api.find_clips(await self.api.project_id(), [PROGRAMME])
+        board = await self.board()
+        set_language("en")
+        refusal = foresee("edit_add_clips", by_tc, board, material).refusal
+        self.assertTrue(refusal.endswith("of edit_add_clips). Nothing was changed."), refusal)
 
     async def test_material_that_does_not_fit_the_rate_is_refused(self):
         """Resolve placed other pictures than asked for, and froze with one of these timelines."""

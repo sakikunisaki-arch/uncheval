@@ -204,8 +204,8 @@ class StudioTools:
         cuts: list[digest.Cut] = []
         for n, row in enumerate(args["cuts"], 1):
             if row.get("start_tc") or row.get("end_tc"):
-                start = self._offset(clip, str(row.get("start_tc") or ""))
-                end = self._offset(clip, str(row.get("end_tc") or ""))
+                start = clip.offset(row.get("start_tc") or "")
+                end = clip.offset(row.get("end_tc") or "")
                 if not 0 <= start < end <= clip.frames:
                     raise ValueError(tr("{0} 番目のカットが素材の範囲（{1}〜{2}）を外れています。", n, clip.tc(0), clip.tc(clip.frames)))
                 cuts.append(digest.Cut(f"c{n}", "picture", "", "", "", 0, 0, start, end, start, end, start, end, locked=True))
@@ -230,10 +230,6 @@ class StudioTools:
         start_tc = "01:00:00;00" if fmt.drop else "01:00:00:00"
         options = builder.Options(re.sub(r'[\\/:*?"<>|]', "_", str(args["name"])).strip()[:120], start_tc, "auto", digest.fades(fmt.rate)["crossfade_frames"])
         return project_id, clip, cuts, fmt, options
-
-    @staticmethod
-    def _offset(clip: Clip, tc: str) -> int:
-        return read_tc(tc, clip.rate, clip.drop) - clip.start_frame
 
     async def _build_timeline(self, args: dict[str, Any], _: int) -> ToolResult:
         project_id, clip, cuts, fmt, options = await self._build_input(args)

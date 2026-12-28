@@ -9,6 +9,7 @@ from uncheval.agent import ChatError
 from uncheval.config import AppConfig
 from uncheval.llm import message_tokens
 from uncheval.mcp_bridge import ToolResult
+from uncheval.timecode import day_frames, tc_to_frames
 
 from .helpers import INTERVIEW, PROGRAMME, StudioCase, broadcast_timeline
 
@@ -25,6 +26,13 @@ class AgentCase(StudioCase):
 
     def sound(self, n=1):
         return self.resolve.open.current.audio[0][n]
+
+    def recorded(self, name, start_tc, frames=None):
+        """Gives a clip another start timecode, and another length."""
+        source = self.source(name)
+        source.start_tc, source.first = start_tc, tc_to_frames(start_tc, source.rate, source.drop)
+        source.frames = frames or source.frames
+        return source
 
     def delete(self, n=1, **more):
         return {"text": "", "calls": [("edit_delete_clips", {"item_ids": [self.item(n).uid], **more})]}
@@ -456,6 +464,60 @@ class StudioToolsTest(AgentCase):
                 self.agent.studio._lines.clear()
                 [(start, _)] = await self.built(clip, f"先頭 {at}", {"from_line": (await self.spoken(clip))[0][1].n})
                 self.assertEqual((start, (await self.spoken(clip))[0][1].start), (0, before))
+
+    async def test_cuts_before_during_and_after_midnight(self):
+        """29.97 and 59.94 are drop-frame here."""
+        for name in ("シネマ_24p.mov", "HDV_2997p.mov", "ドローン_5994p.mov"):
+            with self.subTest(clip=name):
+                self.studio()
+                second = self.recorded(name, "23:59:50:00").rate.nominal
+                clip = await self.clip(name)
+                cuts = [("23:59:52:00", "23:59:55:00"), ("23:59:58:00", "00:00:02:00"), ("00:00:05:00", "00:00:10:00")]
+                found = await self.built(clip, "深夜", *({"start_tc": a, "end_tc": b} for a, b in cuts))
+                self.assertEqual(found, [(2 * second, 5 * second), (8 * second, 12 * second), (15 * second, 20 * second)])
+
+    async def test_a_cut_up_to_the_end_at_midnight(self):
+        for name in ("シネマ_24p.mov", "HDV_2997p.mov", "ドローン_5994p.mov"):
+            with self.subTest(clip=name):
+                self.studio()
+                second = self.source(name).rate.nominal
+                self.recorded(name, "23:59:50:00", 10 * second)
+                clip = await self.clip(name)
+                self.assertEqual(clip.tc(clip.frames).replace(";", ":"), "00:00:00:00")
+                self.assertEqual(await self.built(clip, "零時", {"start_tc": "23:59:55:00", "end_tc": "00:00:00:00"}), [(5 * second, 10 * second)])
+                late = {"clip_id": clip.id, "name": "後", "cuts": [{"start_tc": "23:59:55:00", "end_tc": "00:00:00:01"}]}
+                self.assertIn("範囲", (await self.agent.studio.call("studio_build_timeline", late)).error)
+
+    async def test_what_is_outside_of_a_clip_over_midnight(self):
+        self.studio()
+        self.recorded("シネマ_24p.mov", "23:59:50:00")
+        clip = await self.clip("シネマ_24p.mov")
+        cases = [
+            ("23:59:49:23", "00:00:02:00", "素材の範囲"),
+            ("00:00:02:00", "23:59:58:00", "素材の範囲"),
+            ("23:59:58:00", "12:00:00:00", "素材の範囲"),
+            ("-00:00:02:00", "00:00:02:00", "24:00:00:00 未満"),
+            ("23:59:58:00", "24:00:00:00", "24:00:00:00 未満"),
+            ("23:59:58:00", "24:00:02:00", "24:00:00:00 未満"),
+        ]
+        for start, end, expected in cases:
+            result = await self.agent.studio.call("studio_build_timeline", {"clip_id": clip.id, "name": "新", "cuts": [{"start_tc": start, "end_tc": end}]})
+            self.assertFalse(result.ok, (start, end))
+            self.assertIn(expected, result.error)
+        self.assertEqual(len(self.resolve.open.timelines), 1)
+
+    async def test_a_clip_of_a_day_is_cut_by_line_only(self):
+        self.studio()
+        source = self.source("シネマ_24p.mov")
+        self.recorded(source.name, source.start_tc, day_frames(source.rate))
+        clip = await self.clip(source.name)
+        cut = {"start_tc": clip.tc(48), "end_tc": clip.tc(96)}
+        result = await self.agent.studio.call("studio_build_timeline", {"clip_id": clip.id, "name": "時刻", "cuts": [cut]})
+        self.assertFalse(result.ok)
+        self.assertRegex(result.error, "24時間以上.*行番号.*コマ番号")
+        self.assertEqual(len(self.resolve.open.timelines), 1)
+        [(start, end)] = await self.built(clip, "行", {"from_line": 1})
+        self.assertTrue(0 <= start < end <= clip.frames)
 
     async def test_without_a_start_timecode_lines_are_the_way(self):
         self.studio()

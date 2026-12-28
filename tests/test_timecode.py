@@ -1,6 +1,7 @@
 import unittest
 
-from uncheval.timecode import STANDARD_RATES, Format, Rate, frames_to_tc, length_label, length_to_frames, parse_resolution, seconds_to_frames, tc_to_frames
+from uncheval.resolve_api import Clip
+from uncheval.timecode import STANDARD_RATES, Format, Rate, day_frames, frames_to_tc, length_label, length_to_frames, parse_resolution, seconds_to_frames, tc_to_frames
 
 
 class RateTest(unittest.TestCase):
@@ -57,6 +58,66 @@ class TimecodeTest(unittest.TestCase):
         self.assertEqual(length_label(112, Rate.parse(25)), "4\"12")
         self.assertEqual(length_label(-1612, Rate.parse(25)), "-1'04\"12")
         self.assertEqual(length_label(25 * 3723 + 4, Rate.parse(25)), "1:02'03\"04")
+
+
+class SourceTimecodeTest(unittest.TestCase):
+    """From the timecode of a clip back to its frames, also when the clip runs past midnight."""
+
+    def clip(self, fps, start_tc, frames):
+        """Drop-frame if the start is written with a semicolon."""
+        return Clip.from_raw({"id": "c", "name": "夜通し.mov", "fps": fps, "frames": frames, "start_tc": start_tc, "resolution": "1920x1080"})
+
+    def test_length_of_a_day(self):
+        for label, drop, frames in (("24", False, 2073600), ("23.976", False, 2073600), ("29.97", False, 2592000), ("29.97", True, 2589408), ("59.94", True, 5178816)):
+            rate = Rate.parse(label)
+            self.assertEqual(day_frames(rate, drop), frames, (label, drop))
+            self.assertEqual(tc_to_frames("24:00:00:00", rate, drop), frames, (label, drop))
+
+    def test_before_during_and_after_midnight(self):
+        for fps, sep in (("23.976", ":"), ("24", ":"), ("25", ":"), ("29.97", ":"), ("29.97", ";"), ("59.94", ";")):
+            with self.subTest(fps=fps, sep=sep):
+                second = Rate.parse(fps).nominal
+                clip = self.clip(fps, f"23:59:50{sep}00", 90 * second)
+                for text, seconds in (("23:59:50", 0), ("23:59:52", 2), ("23:59:59", 9), ("00:00:00", 10), ("00:00:02", 12), ("00:00:45", 55)):
+                    self.assertEqual(clip.offset(f"{text}{sep}00"), seconds * second, text)
+                self.assertEqual([frame for frame in range(clip.frames + 1) if clip.offset(clip.tc(frame)) != frame], [])
+
+    def test_drop_frame_counts_on_after_midnight(self):
+        """No numbers are left out at midnight, and the first ones after it at one minute past."""
+        for fps, last, first, frames in (("29.97", "23:59:59;29", "00:01:00;02", 2100), ("59.94", "23:59:59;59", "00:01:00;04", 4200)):
+            clip = self.clip(fps, "23:59:50;00", 6000)
+            midnight = 10 * clip.rate.nominal
+            self.assertEqual([clip.offset(last), clip.offset("00:00:00;00"), clip.offset(first)], [midnight - 1, midnight, frames], fps)
+            self.assertEqual(clip.offset(first.replace(";", ":")), frames, "models mix up the two")
+
+    def test_a_clip_that_ends_at_midnight(self):
+        for fps, start_tc, frames, end in (("25", "23:59:50:00", 250, "00:00:00:00"), ("29.97", "23:59:50;00", 300, "00:00:00;00")):
+            clip = self.clip(fps, start_tc, frames)
+            self.assertEqual((clip.tc(clip.frames), clip.offset(end)), (end, frames))
+
+    def test_outside_of_the_clip_is_never_inside(self):
+        clip = self.clip("25", "23:59:50:00", 500)
+        for text in ("23:59:49:24", "00:00:10:01", "12:00:00:00"):
+            self.assertGreater(clip.offset(text), clip.frames, text)
+
+    def test_only_a_time_of_day_is_taken(self):
+        for fps, start_tc in (("25", "23:59:50:00"), ("29.97", "23:59:50;00"), ("25", "00:00:00:00")):
+            clip = self.clip(fps, start_tc, 500)
+            for text in ("-00:00:01:00", "-00:00:00:00", " -00:00:01:00", "24:00:00:00", "24:00:05:00", "47:59:55:00"):
+                with self.assertRaisesRegex(ValueError, "24:00:00:00 未満", msg=(fps, text)):
+                    clip.offset(text)
+            for text in ("", "abc", None, "00:00:00:30"):
+                with self.assertRaises(ValueError, msg=(fps, text)):
+                    clip.offset(text)
+
+    def test_a_timecode_that_comes_twice_is_refused(self):
+        for fps, start_tc, drop in (("25", "10:00:00:00", False), ("29.97", "10:00:00;00", True)):
+            day = day_frames(Rate.parse(fps), drop)
+            for frames in (day, day + 1000):
+                with self.assertRaisesRegex(ValueError, "24時間以上.*行番号.*コマ番号"):
+                    self.clip(fps, start_tc, frames).offset(start_tc)
+            shorter = self.clip(fps, start_tc, day - 1)
+            self.assertEqual([shorter.offset(shorter.tc(frame)) for frame in (0, 1, day - 1)], [0, 1, day - 1])
 
 
 class FormatTest(unittest.TestCase):
