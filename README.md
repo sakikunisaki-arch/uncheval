@@ -4,7 +4,7 @@ English | [日本語](README.ja.md)
 
 ## Overview
 
-UnCheval is a desktop app for editing in DaVinci Resolve Studio together with an LLM that runs on your side (LM Studio, for example). Without sending your program to any outside service, it does three kinds of work.
+UnCheval is a desktop app for editing in DaVinci Resolve Studio together with a local LLM (LM Studio, for example). Without sending your program to any outside service, it does three kinds of work.
 
 | Page | What it does |
 | --- | --- |
