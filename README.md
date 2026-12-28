@@ -18,13 +18,13 @@ The window is in **English or Japanese**. A new installation starts in English.
 
 **UnCheval is made for Windows and macOS.**
 
-> **Only some actions have been checked on macOS.** With macOS 27.2.1 and DaVinci Resolve Studio 21.1.2, we checked removing silence, editing clips with changed speed, and cutting by speaker in 24.000 fps (non-drop-frame) footage, all from the chat. Everything else was checked on Windows 11. See "[Known limits](#known-limits)".
+> **Checked with the real Resolve on both Windows 11 and macOS.** With macOS 27.2.1 and DaVinci Resolve Studio 21.1.2, we checked the digest, sorting footage, and, from the chat, removing silence, editing clips with changed speed, and cutting by speaker. For what has not been checked yet, see "[Known limits](#known-limits)".
 
 ## Requirements
 
 | Item | Details |
 | --- | --- |
-| OS | Windows 11, or a Mac with Apple silicon (macOS 14 or later). On macOS, only some actions have been checked, with 27.2.1. Some of the parts it needs do not exist for Intel Macs. |
+| OS | Windows 11, or a Mac with Apple silicon (macOS 14 or later). Some of the parts it needs do not exist for Intel Macs. |
 | DaVinci Resolve | **Studio 21.1 or later** (checked with 21.1.2). In Preferences → "System" → "General", set "External scripting using" to "Local". |
 | LLM server | LM Studio or another server with an OpenAI-compatible API. A context length of 16,000 tokens or more is recommended. If the model can read images, it also rates the picture and the strength of on-screen text. |
 | uv | Sets up the parts. Install it first, as described in the [official guide](https://docs.astral.sh/uv/). Python 3.12 is used; uv gets it if you do not have it. |
@@ -45,7 +45,7 @@ If you move the folder, run `start_win.bat` once more. It makes the shortcut aga
 
 No browser is used. The port is a free one chosen at every start, so it does not collide with other apps.
 
-### macOS (only some actions checked)
+### macOS
 
 Double-click `start_mac.command`. It sets up the parts that are missing and opens the app. If it does not open, first run `chmod +x start_mac.command` in the Terminal. Only on Windows does the app ask before the window is closed during a job.
 
@@ -212,8 +212,7 @@ Not checked yet
 
 - It does work with a real local LLM. How good the drafts and verdicts are, and how long they take, is being tried now.
 - The English window and the English instructions were checked with a simulated Resolve and LLM, not yet with a real local LLM. The English texts have not been reviewed by a native speaker yet.
-- On macOS (27.2.1), only removing silence, editing clips with changed speed, and cutting by speaker were checked, all from the chat. Nothing else has been checked there yet. There is no start file for Linux.
-- The positions of cuts by speaker were checked with the real Resolve only for 24.000 fps (non-drop-frame) footage. 23.976, 25 and 29.97 (drop-frame) fps were checked only in automated tests.
+- There is no start file for Linux.
 - What happens when the connection to Resolve is lost or times out was checked only in tests with simulated servers.
 - That moves between kinds of frame rates are stopped was checked only with a simulated Resolve. That placing and creating timelines are stopped was also checked with the real one.
 - The accuracy of the transcription was checked with one Japanese program. Other programs, other languages, the automatic detection of the language, macOS and GPUs other than NVIDIA have not been checked.
